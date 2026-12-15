@@ -64,6 +64,8 @@ function M.get(root)
   if not M.all[root] then
     local dir = storage(root)
     vim.fn.mkdir(dir .. '/objects', 'p')
+    -- Snapshots hold file contents, whatever the permissions of the originals.
+    uv.fs_chmod(config.options.data .. '/projects', 448)
     M.all[root] = setmetatable({
       root = root,
       dir = dir,
@@ -212,7 +214,9 @@ end
 ---Awaits a tree of the worktree as it is right now, gitignore respected.
 ---@return string sha
 function Project:snapshot()
-  local opts = { env = self.env }
+  -- Read every time: the configuration can change between two syncs.
+  local env = vim.tbl_extend('force', self.env, git.disarm(self.root))
+  local opts = { env = env }
   if not uv.fs_stat(self.env.GIT_INDEX_FILE) and uv.fs_stat(self.real_index) then
     -- Starting from the real index brings its stat cache along, so nothing
     -- unchanged has to be read and hashed.
@@ -232,7 +236,7 @@ function Project:snapshot()
   end
   if #untracked > 0 then
     git.git(self.root, { 'update-index', '--add', '--remove', '-z', '--stdin' }, {
-      env = self.env,
+      env = env,
       stdin = table.concat(untracked, '\0') .. '\0',
     })
   end
@@ -547,14 +551,14 @@ function Project:blame()
   local function worker()
     while #queue > 0 do
       local job = table.remove(queue, 1)
-      local args = { 'blame', '--porcelain' }
+      local args = { 'blame', '--porcelain', '--no-textconv' }
       if #job.hunks <= 50 then
         for _, h in ipairs(job.hunks) do
           vim.list_extend(args, { '-L', h.first .. ',' .. h.last })
         end
       end
       -- Fails for a file git has never committed, which makes it ours.
-      local raw = git.try(self.root, vim.list_extend(args, { '--', job.rel }))
+      local raw = git.try(self.root, vim.list_extend(args, { '--', job.rel }), { env = git.disarm(self.root) })
       results[job.rel] = { sha = job.sha, lines = git.parse_blame(raw or '') }
       if vim.tbl_count(results) >= 25 then
         settle()

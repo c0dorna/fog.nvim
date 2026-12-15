@@ -33,8 +33,8 @@ function M.report(err)
   end)
 end
 
--- Hooks, filters and monitors belong to the real repository; a private
--- snapshot must not set any of them off.
+-- Hooks and monitors belong to the real repository; a private snapshot must
+-- not set any of them off. Filters are dealt with by `disarm`.
 local PREFIX = { 'git' }
 for _, setting in ipairs({
   'core.hooksPath=/dev/null',
@@ -43,11 +43,9 @@ for _, setting in ipairs({
   'core.safecrlf=false',
   'core.quotePath=false',
   'index.sparse=false',
+  -- Looking inside a submodule would start git under that submodule's config.
+  'diff.ignoreSubmodules=dirty',
   'advice.addEmbeddedRepo=false',
-  'filter.lfs.clean=cat',
-  'filter.lfs.smudge=cat',
-  'filter.lfs.process=',
-  'filter.lfs.required=false',
 }) do
   vim.list_extend(PREFIX, { '-c', setting })
 end
@@ -62,6 +60,8 @@ local function clean_env(extra)
     end
   end
   env.GIT_OPTIONAL_LOCKS = '0'
+  -- A missing object must not start whatever transport a remote names.
+  env.GIT_NO_LAZY_FETCH = '1'
   env.LC_ALL = 'C'
   return vim.tbl_extend('force', env, extra or {})
 end
@@ -96,6 +96,30 @@ end
 function M.git(root, args, opts)
   local out, err = M.try(root, args, opts)
   return out or error(('git %s: %s'):format(table.concat(args, ' '), vim.trim(err or 'failed')), 0)
+end
+
+---Environment that switches off every filter driver the configuration names.
+---Syncs run unasked, so a repository somebody unpacked must not get to pick a
+---command for them. Passed as variables because a driver's name may hold a
+---`=`, which `-c` would cut it at.
+---@param root string
+---@return table<string, string> env
+function M.disarm(root)
+  local env, count, seen = {}, 0, {}
+  local names = M.try(root, { 'config', '--name-only', '-z', '--get-regexp', '^filter\\.' }) or ''
+  for key in names:gmatch('[^%z]+') do
+    local driver = key:match('^(filter%..*)%.[^.]+$')
+    if driver and not seen[driver] then
+      seen[driver] = true
+      for setting, value in pairs({ clean = '', smudge = '', process = '', required = 'false' }) do
+        env['GIT_CONFIG_KEY_' .. count] = driver .. '.' .. setting
+        env['GIT_CONFIG_VALUE_' .. count] = value
+        count = count + 1
+      end
+    end
+  end
+  env.GIT_CONFIG_COUNT = tostring(count)
+  return env
 end
 
 ---@param text string

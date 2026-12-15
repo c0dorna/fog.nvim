@@ -36,6 +36,7 @@ end
 function M.write(path, value)
   local tmp = ('%s.%d.tmp'):format(path, uv.os_getpid())
   local file = assert(io.open(tmp, 'wb'))
+  assert(uv.fs_chmod(tmp, 384))
   assert(file:write(vim.json.encode(value)))
   assert(file:close())
   assert(uv.fs_rename(tmp, path))
