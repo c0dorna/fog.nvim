@@ -92,6 +92,7 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog ack` | Acknowledge the block under the cursor, or the selected lines |
 | `:Fog ack file` / `:Fog ack all` | Acknowledge what you have seen in the file or project |
 | `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines included |
+| `:Fog status` | Explain the line under the cursor, or the selected lines: state, author, commit, what is left |
 | `:Fog write [on\|off]` | Treat saves made here as new content |
 | `:Fog cover [rev]` | Put the fog back over everything, or over what changed since `rev` |
 | `:Fog sync` | Look for changes now |

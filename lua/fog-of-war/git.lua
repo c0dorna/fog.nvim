@@ -207,8 +207,15 @@ function M.parse_raw(raw)
   return out
 end
 
+---@class FogCommit
+---@field sha string
+---@field name string
+---@field email string
+---@field time integer
+---@field summary string
+
 ---@param raw string `blame --porcelain` output
----@return table<integer, { email: string, name: string }|false> lines false when not committed yet
+---@return table<integer, FogCommit|false> lines false when not committed yet
 function M.parse_blame(raw)
   local commits, out, sha = {}, {}, nil
   for line in raw:gmatch('[^\n]+') do
@@ -216,11 +223,13 @@ function M.parse_blame(raw)
       local id, final = line:match('^(%x+) %d+ (%d+)')
       if id and #id >= 40 then
         sha = id
-        commits[sha] = commits[sha] or { committed = not id:match('^0+$') }
+        commits[sha] = commits[sha] or { sha = id, summary = '', committed = not id:match('^0+$') }
         out[tonumber(final)] = sha
       elseif sha then
         commits[sha].name = line:match('^author (.*)$') or commits[sha].name
         commits[sha].email = line:match('^author%-mail <(.*)>$') or commits[sha].email
+        commits[sha].time = tonumber(line:match('^author%-time (%d+)$')) or commits[sha].time
+        commits[sha].summary = line:match('^summary (.*)$') or commits[sha].summary
       end
     end
   end

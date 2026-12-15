@@ -16,6 +16,7 @@ local git = require('fog-of-war.git')
 local minimap = require('fog-of-war.minimap')
 local paint = require('fog-of-war.paint')
 local project = require('fog-of-war.project')
+local status = require('fog-of-war.status')
 local view = require('fog-of-war.view')
 local writers = require('fog-of-war.writers')
 
@@ -290,6 +291,23 @@ function M.minimap()
   end
   M.sync()
   minimap.toggle(p)
+end
+
+---Explains a line or a selection: its state, where it came from, what is left.
+---@param opts? { range?: integer[] } defaults to the visual selection, then to the cursor
+function M.status(opts)
+  local buf, range = api.nvim_get_current_buf(), opts and opts.range
+  if not active then
+    return say('off, :Fog enable switches it on')
+  elseif not view.buffers[buf] then
+    return say('this buffer is not a file in a git worktree')
+  end
+  if not range then
+    local row = api.nvim_win_get_cursor(0)[1]
+    range = { row, vim.fn.mode():match('^[vV\22]') and vim.fn.line('v') or row }
+    table.sort(range)
+  end
+  status.show(buf, range[1], range[2])
 end
 
 ---Acknowledges lines: they become part of the code and lose every indicator.

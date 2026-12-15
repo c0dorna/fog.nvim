@@ -545,6 +545,26 @@ function Project:sync(opts)
   end)
 end
 
+---Awaits the commits behind some lines of a file as it is on disk.
+---@param rel string
+---@param hunks { first: integer, last: integer }[]
+---@return table<integer, FogCommit|false> lines see `git.parse_blame`
+function Project:blame_lines(rel, hunks)
+  local args = { 'blame', '--porcelain', '--no-textconv' }
+  if #hunks <= 50 then
+    for _, h in ipairs(hunks) do
+      vim.list_extend(args, { '-L', h.first .. ',' .. h.last })
+    end
+  end
+  -- Fails for a file git has never committed, which makes it ours.
+  local raw = git.try(
+    self.root,
+    vim.list_extend(args, { '--', rel }),
+    { env = vim.tbl_extend('force', self.pin, git.disarm(self.root, self.pin)) }
+  )
+  return git.parse_blame(raw or '')
+end
+
 ---Looks up who wrote the lines that have no author yet. Files on screen go
 ---first, the rest trickles in a few at a time.
 function Project:blame()
@@ -595,19 +615,7 @@ function Project:blame()
   local function worker()
     while #queue > 0 do
       local job = table.remove(queue, 1)
-      local args = { 'blame', '--porcelain', '--no-textconv' }
-      if #job.hunks <= 50 then
-        for _, h in ipairs(job.hunks) do
-          vim.list_extend(args, { '-L', h.first .. ',' .. h.last })
-        end
-      end
-      -- Fails for a file git has never committed, which makes it ours.
-      local raw = git.try(
-        self.root,
-        vim.list_extend(args, { '--', job.rel }),
-        { env = vim.tbl_extend('force', self.pin, git.disarm(self.root, self.pin)) }
-      )
-      results[job.rel] = { sha = job.sha, lines = git.parse_blame(raw or '') }
+      results[job.rel] = { sha = job.sha, lines = self:blame_lines(job.rel, job.hunks) }
       if vim.tbl_count(results) >= 25 then
         settle()
       end

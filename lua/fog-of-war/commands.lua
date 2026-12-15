@@ -55,6 +55,21 @@ M.list = {
     end,
   },
   {
+    name = 'status',
+    usage = ':[range]Fog status',
+    brief = 'Explain the line under the cursor, or the selection',
+    detail = {
+      'Whether it is undiscovered, discovered or known, who wrote it and in which',
+      'commit, the block it belongs to, how much is left, and what to do next.',
+      'A selection gets a summary and one line per place in it.',
+      '',
+      'Run it again to move into the window, q closes it.',
+    },
+    run = function(_, opts)
+      fog().status({ range = opts.range > 0 and { opts.line1, opts.line2 } or nil })
+    end,
+  },
+  {
     name = 'ack',
     usage = ':[range]Fog[!] ack [hunk|file|all]',
     brief = 'Acknowledge lines, which makes them known',

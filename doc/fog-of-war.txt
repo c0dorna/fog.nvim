@@ -30,6 +30,14 @@ worktree is undiscovered, whether or not Neovim was running at the time.
 :Fog next                 Go to the next or previous place to explore, across
 :Fog prev                 files. Undiscovered places first, then discovered.
 
+                                                                  *:Fog-status*
+:[range]Fog status        Explain the line under the cursor, or the lines in
+                          [range]: their state, who wrote them and in which
+                          commit, the block they belong to, how much is left
+                          and what to do next. Says why when a file cannot
+                          have any fog. Run it again to move into the window,
+                          `q` closes it.
+
 :[range]Fog[!] ack [scope]                                           *:Fog-ack*
                           Acknowledge lines. With [range], those lines.
                           [scope] is one of:
@@ -109,6 +117,8 @@ so. Content written without an announcement is found too, only later.
   enable()  disable()  toggle()
   minimap()             Toggle the minimap
   next()  prev()
+  status(opts)          opts: `range` { first, last }. Defaults to the
+                        visual selection, then to the cursor line.
   ack(scope, opts)      opts: `unseen` boolean, `range` { first, last }
   write(on)             nil toggles
   cover(rev)            nil covers everything
