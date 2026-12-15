@@ -1,0 +1,61 @@
+local M = {}
+
+---@class FogConfig
+M.defaults = {
+  enabled = true,
+
+  -- How long a line has to stay on screen before it counts as discovered.
+  delay = 1200,
+
+  -- The background dissolving once a line is discovered. `steps = 0` cuts it.
+  fade = { duration = 500, steps = 8 },
+
+  signs = {
+    undiscovered = '▓',
+    discovered = '░',
+    -- Above gitsigns (6) and diagnostics (10 and up): in a sign column one
+    -- cell wide a discovered line would otherwise lose its only indicator.
+    priority = 20,
+  },
+
+  -- Colour for your own content and for anything not committed yet.
+  color = '#e0af68',
+
+  -- Extra emails that are also you, next to git's own `user.email`.
+  me = {},
+
+  contributors = {
+    -- false paints everything with `color`, whoever wrote it.
+    enabled = true,
+    -- Pin somebody to a colour: ['jane@example.com'] = '#ff0000'
+    colors = {},
+  },
+
+  -- The colour being shifted. nil uses `Normal`, then whatever the terminal
+  -- reports, which is what matters for a transparent colorscheme.
+  background = nil,
+
+  -- iris recolor effects that turn the background into fog. Receives the
+  -- contributor colour as '#rrggbb'.
+  ---@type fun(color: string): IrisEffect[]
+  effects = function(color)
+    return { require('iris.fx').toward({ color = color, amount = 0.16 }) }
+  end,
+
+  minimap = { width = 48, border = 'rounded' },
+
+  -- Larger files are never fogged.
+  max_file_size = 1024 * 1024,
+
+  -- Must match FOG_DATA for the `fog` command when changed.
+  data = vim.fn.stdpath('data') .. '/fog-of-war',
+}
+
+M.options = vim.deepcopy(M.defaults)
+
+---@param options FogConfig|nil
+function M.setup(options)
+  M.options = vim.tbl_deep_extend('force', vim.deepcopy(M.defaults), options or {})
+end
+
+return M
