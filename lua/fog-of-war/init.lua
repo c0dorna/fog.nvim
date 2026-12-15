@@ -376,7 +376,11 @@ function M.cover(rev)
   git.spawn(function()
     local base = EMPTY_TREE
     if rev then
-      local out = git.try(p.root, { 'rev-parse', '--verify', '--quiet', '--end-of-options', rev .. '^{tree}' })
+      local out = git.try(
+        p.root,
+        { 'rev-parse', '--verify', '--quiet', '--end-of-options', rev .. '^{tree}' },
+        { env = p.pin }
+      )
       if not out then
         return say('unknown revision ' .. rev)
       end

@@ -171,20 +171,33 @@ function Project:init()
   if self.env then
     return
   end
+  -- The worktree is the directory holding `.git`. Left to itself git would
+  -- take `core.worktree`, or an enclosing repository when this one is broken.
   local paths = vim.split(
-    git.git(self.root, { 'rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'objects' }),
+    git.git(self.root, {
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-path',
+      'index',
+      '--git-path',
+      'objects',
+      '--absolute-git-dir',
+    }, { env = { GIT_CEILING_DIRECTORIES = vim.fs.dirname(self.root) } }),
     '\n'
   )
+  self.pin = { GIT_DIR = paths[3], GIT_WORK_TREE = self.root }
   self.real_index = paths[1]
   self.own = {}
-  for _, email in ipairs(vim.list_extend({ git.try(self.root, { 'config', 'user.email' }) }, config.options.me)) do
+  for _, email in
+    ipairs(vim.list_extend({ git.try(self.root, { 'config', 'user.email' }, { env = self.pin }) }, config.options.me))
+  do
     self.own[authors.normalize(vim.trim(email))] = true
   end
-  self.env = {
+  self.env = vim.tbl_extend('force', self.pin, {
     GIT_INDEX_FILE = self.dir .. '/index',
     GIT_OBJECT_DIRECTORY = self.dir .. '/objects',
     GIT_ALTERNATE_OBJECT_DIRECTORIES = paths[2],
-  }
+  })
 end
 
 ---A worktree seen for the first time starts from what is known in the sibling
@@ -192,7 +205,9 @@ end
 ---taken as known just because nobody had opened it before.
 function Project:inherit()
   local newest, from = 0, nil
-  for path in (git.try(self.root, { 'worktree', 'list', '--porcelain' }) or ''):gmatch('worktree ([^\n]+)') do
+  for path in
+    (git.try(self.root, { 'worktree', 'list', '--porcelain' }, { env = self.pin }) or ''):gmatch('worktree ([^\n]+)')
+  do
     local dir = storage(uv.fs_realpath(path) or path)
     local stat = dir ~= self.dir and uv.fs_stat(dir .. '/state.json')
     if stat and stat.mtime.sec >= newest then
@@ -215,7 +230,7 @@ end
 ---@return string sha
 function Project:snapshot()
   -- Read every time: the configuration can change between two syncs.
-  local env = vim.tbl_extend('force', self.env, git.disarm(self.root))
+  local env = vim.tbl_extend('force', self.env, git.disarm(self.root, self.pin))
   local opts = { env = env }
   if not uv.fs_stat(self.env.GIT_INDEX_FILE) and uv.fs_stat(self.real_index) then
     -- Starting from the real index brings its stat cache along, so nothing
@@ -226,33 +241,49 @@ function Project:snapshot()
     end
   end
 
-  -- Submodules have no lines of their own, and comparing one starts git under
-  -- its configuration. None may be in the index by the time `add` reads it.
-  local submodules = {}
-  for entry in git.git(self.root, { 'ls-files', '-s', '-z' }, opts):gmatch('[^%z]+') do
-    submodules[#submodules + 1] = entry:match('^160000 [^\t]*\t(.*)$')
-  end
-  if #submodules > 0 then
-    git.git(self.root, { 'update-index', '--force-remove', '-z', '--stdin' }, {
-      env = env,
-      stdin = table.concat(submodules, '\0') .. '\0',
-    })
-  end
-  git.git(self.root, { 'add', '-u' }, opts)
-
-  local untracked = {}
-  for rel in git.git(self.root, { 'ls-files', '-o', '-z', '--exclude-standard' }, opts):gmatch('[^%z]+') do
-    local stat = rel:sub(-1) ~= '/' and uv.fs_stat(self.root .. '/' .. rel)
-    if stat and stat.size <= config.options.max_file_size then
-      untracked[#untracked + 1] = rel
+  ---@param flag string
+  ---@param paths string[]
+  local function update(flag, paths)
+    if #paths > 0 then
+      git.git(self.root, { 'update-index', flag, '--remove', '-z', '--stdin' }, {
+        env = env,
+        stdin = table.concat(paths, '\0') .. '\0',
+      })
     end
   end
-  if #untracked > 0 then
-    git.git(self.root, { 'update-index', '--add', '--remove', '-z', '--stdin' }, {
-      env = env,
-      stdin = table.concat(untracked, '\0') .. '\0',
-    })
+
+  -- Not `add -u`: that one, like anything built on a worktree diff, starts git
+  -- inside submodules under their own configuration. Listing and updating by
+  -- path never does, and submodules have no lines to miss.
+  git.try(self.root, { 'update-index', '-q', '--refresh' }, opts)
+  local touched = {}
+  for rel in git.git(self.root, { 'ls-files', '-m', '-d', '-z' }, opts):gmatch('[^%z]+') do
+    touched[rel] = true
   end
+  for entry in git.git(self.root, { 'ls-files', '-u', '-z' }, opts):gmatch('[^%z]+') do
+    touched[entry:match('\t(.*)$')] = true
+  end
+
+  local present, gone = {}, {}
+  for rel in pairs(touched) do
+    local path = self.root .. '/' .. rel
+    local stat = uv.fs_lstat(path)
+    if not stat or stat.type == 'directory' then
+      gone[#gone + 1] = rel
+    elseif stat.type == 'link' or uv.fs_access(path, 'R') then
+      present[#present + 1] = rel
+    end
+  end
+  update('--force-remove', gone)
+
+  for rel in git.git(self.root, { 'ls-files', '-o', '-z', '--exclude-standard' }, opts):gmatch('[^%z]+') do
+    local path = self.root .. '/' .. rel
+    local stat = rel:sub(-1) ~= '/' and uv.fs_stat(path)
+    if stat and stat.size <= config.options.max_file_size and uv.fs_access(path, 'R') then
+      present[#present + 1] = rel
+    end
+  end
+  update('--add', present)
   return vim.trim(git.git(self.root, { 'write-tree' }, opts))
 end
 
@@ -571,7 +602,11 @@ function Project:blame()
         end
       end
       -- Fails for a file git has never committed, which makes it ours.
-      local raw = git.try(self.root, vim.list_extend(args, { '--', job.rel }), { env = git.disarm(self.root) })
+      local raw = git.try(
+        self.root,
+        vim.list_extend(args, { '--', job.rel }),
+        { env = vim.tbl_extend('force', self.pin, git.disarm(self.root, self.pin)) }
+      )
       results[job.rel] = { sha = job.sha, lines = git.parse_blame(raw or '') }
       if vim.tbl_count(results) >= 25 then
         settle()

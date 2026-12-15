@@ -181,7 +181,7 @@ on one branch is not new again when it arrives through a merge. A worktree
 opened for the first time starts from what you know in its sibling.
 
 Syncs run when Neovim starts, gains focus, reads or writes a file, leaves a
-terminal, or hears from `fog`, and take about 50 ms in the background on a
+terminal, or hears from `fog`, and take under 100 ms in the background on a
 repository with ten thousand files.
 
 ## Limits

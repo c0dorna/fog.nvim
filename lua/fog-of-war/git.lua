@@ -107,10 +107,11 @@ local HARMLESS = {
 ---command for them. Passed as variables because a name may hold a `=`, which
 ---`-c` would cut it at.
 ---@param root string
+---@param pin table<string, string> which repository to ask
 ---@return table<string, string> env
-function M.disarm(root)
+function M.disarm(root, pin)
   local env, count, seen = {}, 0, {}
-  local names = M.try(root, { 'config', '--name-only', '-z', '--get-regexp', '^(filter|hook)\\.' }) or ''
+  local names = M.try(root, { 'config', '--name-only', '-z', '--get-regexp', '^(filter|hook)\\.' }, { env = pin }) or ''
   for key in names:gmatch('[^%z]+') do
     local driver, section = key:match('^((%a+)%..*)%.[^.]+$')
     if driver and not seen[driver] then
