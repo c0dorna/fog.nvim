@@ -246,4 +246,41 @@ describe('editor', function()
     start({ contributors = { enabled = false, colors = {} } })
     assert.equal(paint.groups('local'), paint.groups('jane@example.com'))
   end)
+
+  ---Text of the popup, once there is one that satisfies `pattern`.
+  local function popup(pattern)
+    local text
+    h.wait(function()
+      local win = vim.b.lsp_floating_preview
+      text = win
+        and api.nvim_win_is_valid(win)
+        and table.concat(api.nvim_buf_get_lines(api.nvim_win_get_buf(win), 0, -1, false), '\n')
+      return text and text:find(pattern)
+    end, 'no popup with ' .. pattern)
+    return text
+  end
+
+  it('has help for every command, in the popup and in the manual', function()
+    local commands = require('fog-of-war.commands')
+    local manual = table.concat(vim.fn.readfile('/' .. fog.cli():gsub('bin/fog$', 'doc/fog-of-war.txt'):sub(2)), '\n')
+    vim.cmd('Fog help')
+    local overview = popup(':Fog help <command>')
+    for _, command in ipairs(commands.list) do
+      assert.truthy(overview:find(command.usage, 1, true), command.name)
+      assert.truthy(command.name == 'map' or manual:find('Fog%[?!?%]? ' .. command.name), command.name)
+      vim.cmd('Fog help ' .. command.name)
+      local text = popup(vim.pesc(command.usage .. '\n' .. command.brief))
+      assert.truthy(text:find(command.detail[1], 1, true), command.name)
+    end
+  end)
+
+  it('completes commands and what they accept', function()
+    local function complete(line)
+      return vim.fn.getcompletion(line, 'cmdline')
+    end
+    assert.same({ 'sync' }, complete('Fog s'))
+    assert.same({ 'ack' }, complete('Fog help a'))
+    assert.same({ 'all', 'file', 'hunk' }, complete('1,2Fog! ack '))
+    assert.same({}, complete('Fog help ack '))
+  end)
 end)

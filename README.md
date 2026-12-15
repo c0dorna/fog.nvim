@@ -96,6 +96,7 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog cover [rev]` | Put the fog back over everything, or over what changed since `rev` |
 | `:Fog sync` | Look for changes now |
 | `:Fog enable` / `disable` / `toggle` | Master switch |
+| `:Fog help [command]` | Show every command, or explain one |
 
 **`:Fog cover`** is for a repository you do not know. The first time one is
 opened its content is taken as known, so start there when it is not.
