@@ -1,0 +1,33 @@
+#!/bin/sh
+# Tells running Neovim instances that something outside them writes code.
+#
+#   fog write on  [dir]   about to write
+#   fog write off [dir]   done writing
+#
+# Content written while no instance is running needs no announcement: it is
+# found the next time one opens.
+set -eu
+
+data=${FOG_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/fog-of-war}
+
+usage() {
+  echo 'usage: fog write on|off [dir]' >&2
+  exit 2
+}
+
+[ "${1:-}" = write ] || usage
+dir=${3:-$PWD}
+root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || exit 0
+root=$(cd "$root" && pwd -P)
+id=$(printf %s "$root" | cksum | tr ' ' '-')
+
+mkdir -p "$data/writers"
+case ${2:-} in
+  on) printf '%s\n' "$root" >"$data/writers/$id" ;;
+  off)
+    rm -f "$data/writers/$id"
+    # Seen even when `on` never ran.
+    : >"$data/writers/.pulse"
+    ;;
+  *) usage ;;
+esac

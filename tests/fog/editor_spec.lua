@@ -1,0 +1,249 @@
+local h = dofile('tests/helpers.lua')
+local fog = require('fog-of-war')
+local paint = require('fog-of-war.paint')
+local project = require('fog-of-war.project')
+local view = require('fog-of-war.view')
+
+local api = vim.api
+
+describe('editor', function()
+  local root, p
+
+  local function marks()
+    return api.nvim_buf_get_extmarks(0, view.namespace(), 0, -1, { details = true })
+  end
+
+  ---Rows with a fog background, rows with only the sign.
+  local function painted()
+    local fogged, bare = {}, {}
+    for _, mark in ipairs(marks()) do
+      table.insert(mark[4].line_hl_group and fogged or bare, mark[2] + 1)
+    end
+    return fogged, bare
+  end
+
+  local function settle()
+    h.wait(function()
+      return p.ready and not p.busy and next(p.saves) == nil and next(p.blaming) == nil
+    end, 'the project never settled')
+  end
+
+  local function start(options)
+    fog.setup(vim.tbl_extend('force', {
+      data = vim.fn.tempname(),
+      delay = 60000,
+      background = '#202020',
+      fade = { steps = 0, duration = 0 },
+    }, options or {}))
+    p = project.get(root)
+    settle()
+  end
+
+  before_each(function()
+    vim.cmd('silent! %bwipeout!')
+    root = h.repo({ ['a.txt'] = { '1', '2', '3' }, ['deep/er/b.txt'] = { 'b' } })
+    vim.cmd.cd(root)
+  end)
+
+  after_each(function()
+    fog.disable()
+  end)
+
+  it('fogs foreign lines, reveals what is seen, forgets what is acknowledged', function()
+    start({ delay = 300 })
+    h.write(root .. '/a.txt', { '1', 'ai', 'ai2', '2', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 2
+    end, 'never fogged')
+    assert.same({ 2, 3 }, (painted()))
+    h.wait(function()
+      return #painted() == 0
+    end, 'never discovered')
+    assert.same({ 2, 3 }, select(2, painted()))
+    api.nvim_win_set_cursor(0, { 3, 0 })
+    vim.cmd('Fog ack')
+    assert.same({}, marks())
+    assert.same({}, p:fog())
+  end)
+
+  it('acknowledges a range and nothing else', function()
+    start()
+    h.write(root .. '/a.txt', { 'x', 'y', 'z', '1', '2', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 3
+    end)
+    vim.cmd('1,2Fog ack')
+    assert.same({ 3 }, (painted()))
+  end)
+
+  it('does not reveal what is off screen, folded, or unfocused', function()
+    start()
+    local lines = {}
+    for l = 1, 300 do
+      lines[l] = 'line ' .. l
+    end
+    h.write(root .. '/long.txt', lines)
+    vim.cmd.edit('long.txt')
+    h.wait(function()
+      return #painted() == 300
+    end)
+    vim.cmd('2,4fold')
+    view.set_focused(false)
+    view.reveal()
+    assert.equal(300, #painted())
+    view.set_focused(true)
+    view.reveal()
+    local _, seen = painted()
+    assert.is_true(vim.tbl_contains(seen, 1) and vim.tbl_contains(seen, 5))
+    assert.is_false(vim.tbl_contains(seen, 2) or vim.tbl_contains(seen, 300))
+    vim.cmd('normal! zE')
+  end)
+
+  it('dissolves the background while fading', function()
+    start({ fade = { steps = 4, duration = 400 } })
+    h.write(root .. '/a.txt', { 'ai', '1', '2', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    view.reveal()
+    assert.truthy(marks()[1][4].line_hl_group:match('^FogFade'))
+    h.wait(function()
+      return #painted() == 0
+    end)
+  end)
+
+  it('never fogs what is typed and saved here', function()
+    start()
+    vim.cmd.edit('a.txt')
+    api.nvim_buf_set_lines(0, 1, 1, false, { 'mine' })
+    vim.cmd('silent write')
+    settle()
+    vim.cmd.edit('fresh.txt')
+    api.nvim_buf_set_lines(0, 0, -1, false, { 'also mine' })
+    vim.cmd('silent write')
+    settle()
+    assert.same({}, p:fog())
+  end)
+
+  it('fogs saves made here while writing is on', function()
+    start()
+    vim.cmd.edit('a.txt')
+    vim.cmd('Fog write on')
+    api.nvim_buf_set_lines(0, 1, 1, false, { 'for somebody else' })
+    vim.cmd('silent write')
+    settle()
+    vim.cmd('Fog write off')
+    assert.same({ 2 }, (painted()))
+  end)
+
+  it('fogs what was saved while it was off', function()
+    start()
+    vim.cmd.edit('a.txt')
+    fog.disable()
+    api.nvim_buf_set_lines(0, 1, 1, false, { 'unwatched' })
+    vim.cmd('silent write')
+    fog.enable()
+    h.wait(function()
+      return #painted() == 1
+    end)
+  end)
+
+  it('reacts to the fog command and reloads the buffer', function()
+    start()
+    vim.o.autoread = true
+    vim.cmd.edit('a.txt')
+    settle()
+    local env = { FOG_DATA = require('fog-of-war.config').options.data }
+    assert.equal(0, vim.system({ fog.cli(), 'write', 'on', root }, { env = env }):wait().code)
+    h.wait(function()
+      return require('fog-of-war.writers').active(root)
+    end)
+    h.write(root .. '/a.txt', { '1', '2', '3', 'ai' })
+    assert.equal(0, vim.system({ fog.cli(), 'write', 'off', root }, { env = env }):wait().code)
+    h.wait(function()
+      return vim.deep_equal({ 4 }, (painted()))
+    end, 'the write was not noticed')
+    assert.equal('ai', api.nvim_buf_get_lines(0, 3, 4, false)[1])
+    assert.is_false(require('fog-of-war.writers').active(root))
+  end)
+
+  it('lists every place in the minimap, jumps and acknowledges there', function()
+    start()
+    h.write(root .. '/a.txt', { '1', 'ai', '2', '3' })
+    h.write(root .. '/deep/er/b.txt', { 'b', 'ai' })
+    fog.sync(0)
+    h.wait(function()
+      return #p:fog() == 2
+    end)
+    settle()
+    vim.cmd('Fog')
+    local map = api.nvim_get_current_win()
+    assert.same({
+      '▾ deep/er ▓1',
+      '  ▾ b.txt ▓1',
+      '    ▓ 2  ai',
+      '▾ a.txt ▓1',
+      '  ▓ 2  ai',
+    }, api.nvim_buf_get_lines(0, 0, -1, false))
+
+    api.nvim_win_set_cursor(0, { 1, 0 })
+    api.nvim_feedkeys('o', 'x', false)
+    assert.equal(3, api.nvim_buf_line_count(0))
+    api.nvim_feedkeys('a', 'x', false)
+    assert.equal(2, #p:fog())
+    api.nvim_feedkeys('A', 'x', false)
+    assert.equal(1, #p:fog())
+
+    api.nvim_win_set_cursor(0, { 2, 0 })
+    api.nvim_feedkeys(vim.keycode('<CR>'), 'x', false)
+    assert.is_false(api.nvim_win_is_valid(map))
+    assert.equal(root .. '/a.txt', api.nvim_buf_get_name(0))
+    assert.equal(2, api.nvim_win_get_cursor(0)[1])
+  end)
+
+  it('walks from place to place across files', function()
+    start()
+    h.write(root .. '/a.txt', { 'ai', '1', '2', 'ai', '3' })
+    h.write(root .. '/deep/er/b.txt', { 'b', 'ai' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #p:fog() == 2
+    end)
+    local visited = {}
+    for _ = 1, 3 do
+      vim.cmd('Fog next')
+      visited[#visited + 1] = vim.fs.basename(api.nvim_buf_get_name(0)) .. api.nvim_win_get_cursor(0)[1]
+    end
+    vim.cmd('Fog prev')
+    assert.same({ 'a.txt4', 'b.txt2', 'a.txt1' }, visited)
+    assert.equal('b.txt', vim.fs.basename(api.nvim_buf_get_name(0)))
+  end)
+
+  it('covers everything on request', function()
+    start()
+    vim.cmd('Fog cover')
+    h.wait(function()
+      return #p:fog() == 2
+    end)
+    vim.cmd('Fog! ack all')
+    assert.same({}, p:fog())
+  end)
+
+  it('gives contributors their own colour unless told not to', function()
+    start()
+    h.write(root .. '/a.txt', { 'jane', '1', '2', '3' })
+    h.commit_as(root, 'jane@example.com', 'Jane')
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return p:latest('a.txt') and p:latest('a.txt').marks[1].a == 'jane@example.com'
+    end)
+    h.wait(function()
+      return marks()[1][4].sign_hl_group ~= paint.groups('local').sign
+    end)
+    start({ contributors = { enabled = false, colors = {} } })
+    assert.equal(paint.groups('local'), paint.groups('jane@example.com'))
+  end)
+end)
