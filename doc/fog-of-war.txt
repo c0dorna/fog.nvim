@@ -1,0 +1,116 @@
+*fog-of-war.txt*  Fog over the code you have not looked at yet
+
+==============================================================================
+CONTENTS                                                  *fog-of-war-contents*
+
+  1. Introduction ............................ |fog-of-war|
+  2. Commands ................................ |:Fog|
+  3. Minimap ................................. |fog-of-war-minimap|
+  4. Configuration ........................... |fog-of-war-config|
+  5. Writers outside Neovim .................. |fog-of-war-writers|
+  6. Lua API ................................. |fog-of-war-api|
+
+==============================================================================
+1. INTRODUCTION                                                    *fog-of-war*
+
+A line is in one of three states:
+
+  Undiscovered  New, and never on screen. Shifted background and a sign.
+  Discovered    It was on screen for a moment. Only the sign is left.
+  Known         Part of the code. Nothing is drawn.
+
+What is saved from this editor is known. Anything else that changes in a git
+worktree is undiscovered, whether or not Neovim was running at the time.
+
+==============================================================================
+2. COMMANDS                                                              *:Fog*
+
+:Fog                      Toggle the |fog-of-war-minimap|.
+
+:Fog next                 Go to the next or previous place to explore, across
+:Fog prev                 files. Undiscovered places first, then discovered.
+
+:[range]Fog[!] ack [scope]                                           *:Fog-ack*
+                          Acknowledge lines. With [range], those lines.
+                          [scope] is one of:
+                            hunk   the block under the cursor (default)
+                            file   what was discovered in this file
+                            all    what was discovered in the project
+                          [!] includes undiscovered lines in file and all.
+
+:Fog write [on|off]                                                *:Fog-write*
+                          While on, saves made in this editor count as new
+                          content. Toggles without an argument.
+
+:Fog cover [rev]                                                   *:Fog-cover*
+                          Cover everything, or what changed since [rev].
+                          Replaces the current marks.
+
+:Fog sync                 Look for changes now.
+
+:Fog enable               Master switch. What is written while it is off is
+:Fog disable              undiscovered once it is on again.
+:Fog toggle
+
+==============================================================================
+3. MINIMAP                                                 *fog-of-war-minimap*
+
+  <CR>         Go to the place under the cursor
+  o  <Tab>     Fold or unfold
+  a            Acknowledge what was discovered below this node
+  A            Acknowledge everything below this node
+  r            Sync
+  q  <Esc>     Close
+
+==============================================================================
+4. CONFIGURATION                                            *fog-of-war-config*
+
+Passed to `require('fog-of-war').setup()`.
+
+  enabled               Start active. Default true.
+  delay                 Milliseconds on screen before a line is discovered.
+                        Default 1200. Scrolling starts the wait again.
+  fade.duration         Milliseconds the background takes to dissolve.
+  fade.steps            Steps it takes. 0 cuts instead.
+  signs.undiscovered    Default "▓".
+  signs.discovered      Default "░".
+  signs.priority        Default 20, above diagnostics.
+  color                 Your colour, also used for uncommitted content.
+  me                    Your emails besides `user.email` from git.
+  contributors.enabled  Give contributors their own colour. Default true.
+  contributors.colors   Colours by email, to pin somebody to one.
+  background            "#rrggbb" to shift. Detected when nil: `Normal` first,
+                        then the terminal.
+  effects               function(color) returning a list of iris recolor
+                        effects that turn the background into fog.
+  minimap.width         Default 48.
+  minimap.border        Default "rounded".
+  max_file_size         Bytes. Larger files are never fogged. Default 1 MiB.
+  data                  Where state is kept. `fog` needs the same path in
+                        $FOG_DATA when this is changed.
+
+==============================================================================
+5. WRITERS OUTSIDE NEOVIM                                  *fog-of-war-writers*
+
+`bin/fog` announces that something else is about to write: >
+
+  fog write on  [dir]
+  fog write off [dir]
+<
+While a writer is active Neovim follows the files closely and the minimap says
+so. Content written without an announcement is found too, only later.
+
+==============================================================================
+6. LUA API                                                     *fog-of-war-api*
+
+  setup(options)
+  enable()  disable()  toggle()
+  minimap()             Toggle the minimap
+  next()  prev()
+  ack(scope, opts)      opts: `unseen` boolean, `range` { first, last }
+  write(on)             nil toggles
+  cover(rev)            nil covers everything
+  sync()
+  cli()                 Absolute path of `bin/fog`
+
+ vim:tw=78:ts=8:ft=help:norl:
