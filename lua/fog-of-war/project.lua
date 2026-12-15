@@ -225,6 +225,19 @@ function Project:snapshot()
       uv.fs_unlink(self.env.GIT_INDEX_FILE)
     end
   end
+
+  -- Submodules have no lines of their own, and comparing one starts git under
+  -- its configuration. None may be in the index by the time `add` reads it.
+  local submodules = {}
+  for entry in git.git(self.root, { 'ls-files', '-s', '-z' }, opts):gmatch('[^%z]+') do
+    submodules[#submodules + 1] = entry:match('^160000 [^\t]*\t(.*)$')
+  end
+  if #submodules > 0 then
+    git.git(self.root, { 'update-index', '--force-remove', '-z', '--stdin' }, {
+      env = env,
+      stdin = table.concat(submodules, '\0') .. '\0',
+    })
+  end
   git.git(self.root, { 'add', '-u' }, opts)
 
   local untracked = {}

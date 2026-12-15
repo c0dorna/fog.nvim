@@ -271,6 +271,44 @@ describe('project', function()
     assert.equal('1', h.states(p, 'b.new', 1))
   end)
 
+  ---Runs `fn` with a command that leaves a file behind, and expects no file.
+  local function assert_never_runs(fn)
+    local proof = vim.fn.tempname()
+    fn(('sh -c "touch %s; cat"'):format(proof))
+    vim.fn.delete(proof)
+    h.sync(p)
+    h.write(root .. '/a.txt', { '1', '2', '3', '4', '5', 'x' })
+    h.sync(p)
+    assert.is_nil(vim.uv.fs_stat(proof))
+    assert.equal('.....1', h.states(p, 'a.txt', 6))
+  end
+
+  it('never runs a hook defined in the configuration', function()
+    assert_never_runs(function(command)
+      for _, name in ipairs({ 'evil', 'a=b' }) do
+        h.git(root, { 'config', 'hook.' .. name .. '.event', 'post-index-change' })
+        h.git(root, { 'config', 'hook.' .. name .. '.command', command })
+      end
+    end)
+  end)
+
+  for _, file in ipairs({ '.git/config', '.gitmodules' }) do
+    it('never looks inside a submodule that asks for it in ' .. file, function()
+      assert_never_runs(function(command)
+        local inner = h.repo({ ['s.txt'] = { 's' }, ['.gitattributes'] = { '* filter=evil' } })
+        h.git(root, { '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', inner, 'sub' })
+        h.git(root, { 'config', '-f', file, 'submodule.sub.ignore', 'none' })
+        h.commit_as(root, 'me@example.com')
+        h.git(root .. '/sub', { 'config', 'filter.evil.clean', command })
+        h.git(root .. '/sub', { 'config', 'core.fsmonitor', command })
+        h.write(root .. '/sub/s.txt', { 'changed' })
+        -- First contact copies the real index, submodule included.
+        vim.fn.delete(config.options.data, 'rf')
+        p = reopen()
+      end)
+    end)
+  end
+
   it('keeps stored content private', function()
     h.write(root .. '/secret.txt', { 'x' })
     h.sync(p)

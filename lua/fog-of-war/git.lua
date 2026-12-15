@@ -34,7 +34,7 @@ function M.report(err)
 end
 
 -- Hooks and monitors belong to the real repository; a private snapshot must
--- not set any of them off. Filters are dealt with by `disarm`.
+-- not set any of them off. `disarm` deals with those that have a name.
 local PREFIX = { 'git' }
 for _, setting in ipairs({
   'core.hooksPath=/dev/null',
@@ -43,8 +43,6 @@ for _, setting in ipairs({
   'core.safecrlf=false',
   'core.quotePath=false',
   'index.sparse=false',
-  -- Looking inside a submodule would start git under that submodule's config.
-  'diff.ignoreSubmodules=dirty',
   'advice.addEmbeddedRepo=false',
 }) do
   vim.list_extend(PREFIX, { '-c', setting })
@@ -98,20 +96,26 @@ function M.git(root, args, opts)
   return out or error(('git %s: %s'):format(table.concat(args, ' '), vim.trim(err or 'failed')), 0)
 end
 
----Environment that switches off every filter driver the configuration names.
+---What makes a named driver harmless, by configuration section.
+local HARMLESS = {
+  filter = { clean = '', smudge = '', process = '', required = 'false' },
+  hook = { enabled = 'false' },
+}
+
+---Environment that switches off every filter and hook the configuration names.
 ---Syncs run unasked, so a repository somebody unpacked must not get to pick a
----command for them. Passed as variables because a driver's name may hold a
----`=`, which `-c` would cut it at.
+---command for them. Passed as variables because a name may hold a `=`, which
+---`-c` would cut it at.
 ---@param root string
 ---@return table<string, string> env
 function M.disarm(root)
   local env, count, seen = {}, 0, {}
-  local names = M.try(root, { 'config', '--name-only', '-z', '--get-regexp', '^filter\\.' }) or ''
+  local names = M.try(root, { 'config', '--name-only', '-z', '--get-regexp', '^(filter|hook)\\.' }) or ''
   for key in names:gmatch('[^%z]+') do
-    local driver = key:match('^(filter%..*)%.[^.]+$')
+    local driver, section = key:match('^((%a+)%..*)%.[^.]+$')
     if driver and not seen[driver] then
       seen[driver] = true
-      for setting, value in pairs({ clean = '', smudge = '', process = '', required = 'false' }) do
+      for setting, value in pairs(HARMLESS[section]) do
         env['GIT_CONFIG_KEY_' .. count] = driver .. '.' .. setting
         env['GIT_CONFIG_VALUE_' .. count] = value
         count = count + 1
