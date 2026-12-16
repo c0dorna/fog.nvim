@@ -7,8 +7,9 @@ M.defaults = {
   -- How long a line has to stay on screen before it counts as discovered.
   delay = 1200,
 
-  -- The background dissolving once a line is discovered. `steps = 0` cuts it.
-  fade = { duration = 500, steps = 8 },
+  -- Only with iris.nvim: how often the fog moves, 0 holds it still, and how
+  -- long it takes to clear once a line is discovered.
+  animation = { fps = 12, fade = 700 },
 
   signs = {
     undiscovered = '▓',
@@ -35,16 +36,15 @@ M.defaults = {
   -- reports, which is what matters for a transparent colorscheme.
   background = nil,
 
-  -- iris recolor effects that turn the background into fog. Receives the
-  -- contributor colour as '#rrggbb'.
-  ---@type fun(color: string): IrisEffect[]
-  effects = function(color)
-    return { require('iris.fx').toward({ color = color, amount = 0.16 }) }
-  end,
+  -- What the fog is made of. nil is drifting mist with iris.nvim installed and
+  -- a plain tint without, false is always the plain tint. Or any iris effects,
+  -- given the contributor colour as '#rrggbb'.
+  ---@type nil|false|fun(color: string): IrisEffect[]
+  effects = nil,
 
   minimap = { width = 48, border = 'rounded' },
 
-  -- Larger files are never fogged.
+  -- Larger files count as a single place instead of line by line.
   max_file_size = 1024 * 1024,
 
   -- Must match FOG_DATA for the `fog` command when changed.

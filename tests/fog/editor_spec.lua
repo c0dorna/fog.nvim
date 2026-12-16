@@ -24,7 +24,7 @@ describe('editor', function()
 
   local function settle()
     h.wait(function()
-      return p.ready and not p.busy and next(p.saves) == nil and next(p.blaming) == nil
+      return p.ready and not p.busy and not p.baking and next(p.saves) == nil and next(p.blaming) == nil
     end, 'the project never settled')
   end
 
@@ -33,11 +33,12 @@ describe('editor', function()
       data = vim.fn.tempname(),
       delay = 60000,
       background = '#202020',
-      fade = { steps = 0, duration = 0 },
+      effects = false,
     }, options or {}))
     p = project.get(root)
     settle()
     p:acknowledge(nil, true)
+    settle()
   end
 
   before_each(function()
@@ -102,18 +103,48 @@ describe('editor', function()
     vim.cmd('normal! zE')
   end)
 
-  it('dissolves the background while fading', function()
-    start({ fade = { steps = 4, duration = 400 } })
+  ---Highlights of the moving fog, per row.
+  local function mist()
+    local out = {}
+    local space = api.nvim_create_namespace('fog-of-war-mist')
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(0, space, 0, -1, { details = true })) do
+      out[mark[2] + 1] = (out[mark[2] + 1] or '') .. mark[4].hl_group
+    end
+    return out
+  end
+
+  it('drifts with iris, and tears open once a line is discovered', function()
+    start({ animation = { fps = 60, fade = 300 } })
+    h.write(root .. '/a.txt', { ('ai '):rep(40), '1', '2', '3', '' })
+    require('fog-of-war.config').options.effects = nil
+    paint.reset()
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return mist()[1]
+    end, 'no mist')
+    local before = mist()
+    assert.same({ 1, 5 }, vim.fn.sort(vim.tbl_keys(before)))
+    h.wait(function()
+      return mist()[1] ~= before[1]
+    end, 'it stands still')
+    view.reveal()
+    assert.same({}, (painted()))
+    h.wait(function()
+      return next(mist()) == nil
+    end, 'it never cleared')
+  end)
+
+  it('draws nothing but a tint without iris', function()
+    start()
     h.write(root .. '/a.txt', { 'ai', '1', '2', '3' })
     vim.cmd.edit('a.txt')
     h.wait(function()
       return #painted() == 1
     end)
+    assert.same({}, mist())
     view.reveal()
-    assert.truthy(marks()[1][4].line_hl_group:match('^FogFade'))
-    h.wait(function()
-      return #painted() == 0
-    end)
+    assert.same({}, mist())
+    assert.same({ 1 }, select(2, painted()))
   end)
 
   it('never fogs what is typed and saved here', function()
@@ -129,15 +160,45 @@ describe('editor', function()
     assert.same({}, p:fog())
   end)
 
-  it('fogs saves made here while writing is on', function()
+  it('fogs what is saved between begin and commit, typed before included', function()
     start()
     vim.cmd.edit('a.txt')
-    vim.cmd('Fog write on')
-    api.nvim_buf_set_lines(0, 1, 1, false, { 'for somebody else' })
+    settle()
+    api.nvim_buf_set_lines(0, 0, 0, false, { 'typed before' })
+    vim.cmd('Fog begin')
+    api.nvim_buf_set_lines(0, 2, 2, false, { 'for somebody else' })
     vim.cmd('silent write')
     settle()
-    vim.cmd('Fog write off')
-    assert.same({ 2 }, (painted()))
+    view.reveal()
+    assert.same({ 1, 3 }, (painted()))
+    api.nvim_buf_set_lines(0, 3, 3, false, { 'not saved yet' })
+    vim.cmd('Fog commit')
+    api.nvim_buf_set_lines(0, 4, 4, false, { 'typed after' })
+    vim.cmd('silent write')
+    settle()
+    assert.same({ 1, 3, 4 }, (painted()))
+    view.reveal()
+    assert.same({}, (painted()))
+  end)
+
+  it('takes everything back on rollback, saved or not', function()
+    start()
+    vim.cmd.edit('a.txt')
+    settle()
+    vim.cmd('Fog begin')
+    api.nvim_buf_set_lines(0, 0, 0, false, { 'saved' })
+    vim.cmd('silent write')
+    settle()
+    assert.same({ 1 }, (painted()))
+    api.nvim_buf_set_lines(0, 0, 0, false, { 'saved at the last moment' })
+    vim.cmd('silent write')
+    api.nvim_buf_set_lines(0, 0, 0, false, { 'not saved' })
+    vim.cmd('Fog rollback')
+    settle()
+    vim.cmd('silent write')
+    settle()
+    assert.same({}, p:fog())
+    assert.same({}, marks())
   end)
 
   it('fogs what was saved while it was off', function()
@@ -158,7 +219,7 @@ describe('editor', function()
     vim.cmd.edit('a.txt')
     settle()
     local env = { FOG_DATA = require('fog-of-war.config').options.data }
-    assert.equal(0, vim.system({ fog.cli(), 'write', 'on', root }, { env = env }):wait().code)
+    assert.equal(0, vim.system({ fog.cli(), 'begin', root }, { env = env }):wait().code)
     h.wait(function()
       return require('fog-of-war.writers').active(root)
     end)
@@ -227,10 +288,20 @@ describe('editor', function()
     start()
     vim.cmd('Fog! cover all')
     h.wait(function()
-      return #p:fog() == 2
+      return p:unopened().count == 2
     end)
+    local visited = {}
+    for _ = 1, 2 do
+      vim.cmd('Fog next')
+      local from = #visited
+      h.wait(function()
+        visited[from + 1] = vim.fs.basename(api.nvim_buf_get_name(0))
+        return visited[from + 1] ~= '' and visited[from + 1] ~= visited[from]
+      end)
+    end
+    assert.same({ 'a.txt', 'b.txt' }, visited)
     vim.cmd('Fog! ack all')
-    assert.same({}, p:fog())
+    assert.same({ {}, 0 }, { p:fog(), p:unopened().count })
   end)
 
   it('asks before covering, and needs to be told what to cover', function()
@@ -253,7 +324,7 @@ describe('editor', function()
       answer = 1
       vim.cmd('Fog cover all')
       h.wait(function()
-        return #p:fog() == 2
+        return p:unopened().count == 2
       end)
     end)
     vim.fn.confirm = confirm
@@ -281,33 +352,6 @@ describe('editor', function()
     end)
     vim.notify = notify
     assert(ok, err)
-  end)
-
-  it('keeps what was typed before and after an announcement out of it', function()
-    start()
-    vim.cmd.edit('a.txt')
-    api.nvim_buf_set_lines(0, 0, 0, false, { 'before' })
-    vim.cmd('Fog write on')
-    api.nvim_buf_set_lines(0, 1, 1, false, { 'announced' })
-    vim.cmd('Fog write off')
-    api.nvim_buf_set_lines(0, 2, 2, false, { 'after' })
-    vim.cmd('silent write')
-    settle()
-    assert.same({ 2 }, (painted()))
-  end)
-
-  it('does not let the writer discover what is being announced', function()
-    start()
-    vim.cmd.edit('a.txt')
-    vim.cmd('Fog write on')
-    api.nvim_buf_set_lines(0, 0, 0, false, { 'for you' })
-    vim.cmd('silent write')
-    settle()
-    view.reveal()
-    assert.same({ 1 }, (painted()))
-    vim.cmd('Fog write off')
-    view.reveal()
-    assert.same({}, (painted()))
   end)
 
   it('gives contributors their own colour unless told not to', function()
@@ -360,7 +404,10 @@ describe('editor', function()
 
     vim.cmd('2,3Fog ack')
     vim.cmd('Fog status')
-    assert.truthy(popup('Known: nothing'):find('0 places in this file, 1 in the project', 1, true))
+    text = popup('Known: nothing')
+    assert.truthy(text:find('0 places in this file, 1 in the project', 1, true))
+    assert.truthy(text:find('Acked +%d%d%d%d%-%d%d%-%d%d %d%d:%d%d'))
+    assert.truthy(text:find('Found +[%d: -]+  batch 2, step %d'))
     api.nvim_win_set_cursor(0, { 1, 0 })
     vim.cmd('Fog status')
     popup('typed here, not saved yet')
@@ -390,17 +437,51 @@ describe('editor', function()
     vim.cmd('normal! \27')
   end)
 
-  it('says why a file has no fog', function()
+  it('says why a file has nothing to tell, and what counts as one place', function()
     start({ max_file_size = 100 })
-    h.write(root .. '/.gitignore', { 'ignored' })
-    h.write(root .. '/ignored', { 'x' })
     h.write(root .. '/large', { ('x'):rep(200) })
-    for file, reason in pairs({ ignored = 'git ignores', large = 'max_file_size', unsaved = 'never saved' }) do
+    for file, reason in pairs({ large = 'the whole file is one place', unsaved = 'never saved' }) do
       vim.cmd.edit(file)
       settle()
       vim.cmd('Fog status')
       popup(reason)
     end
+  end)
+
+  it('shows the map as it was, step by step', function()
+    start()
+    h.write(root .. '/a.txt', { 'one', '1', '2', '3' })
+    vim.cmd('Fog sync')
+    settle()
+    vim.wait(1100)
+    h.write(root .. '/deep/er/b.txt', { 'b', 'two' })
+    vim.cmd('Fog sync')
+    settle()
+    vim.cmd('Fog! ack all')
+    settle()
+
+    local function screen()
+      return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+    end
+    local function press(keys)
+      api.nvim_feedkeys(vim.keycode(keys), 'x', false)
+      return screen()
+    end
+    vim.cmd('Fog timeline')
+    local list = screen()
+    assert.truthy(list:find('^batch 3  nothing new yet\nbatch 2  [%d-]+\n'))
+    assert.truthy(list:find('✓  acknowledged 2 lines in 2 files\n'))
+    assert.truthy(list:find('  2  1 place in 1 file new\n'))
+    assert.truthy(list:find('first visit, 2 files$'))
+
+    assert.equal('Nothing left to explore.', press('t'))
+    assert.equal('Nothing left to explore.', press('<lt>'))
+    assert.equal('▾ + deep/er ▓1', (press('<lt>'):gsub('\n.*', ''):gsub('▾ deep', '▾ + deep')))
+    assert.truthy(screen():find('▾ + b.txt', 1, true))
+    assert.equal('▾ + a.txt ▓1\n  ▓ 1  ', press('<lt>'))
+    assert.equal('2 files never opened by then', press('[<lt>'))
+    assert.truthy(press('>>>>>>'):find('Nothing left'))
+    press('q')
   end)
 
   it('has help for every command, in a window of its own and in the manual', function()

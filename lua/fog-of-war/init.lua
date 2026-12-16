@@ -1,15 +1,5 @@
 local M = {}
 
-local iris_ok = pcall(require, 'iris.color')
-if not iris_ok then
-  vim.notify('fog-of-war: iris.nvim is required', vim.log.levels.ERROR)
-  return setmetatable({}, {
-    __index = function()
-      return function() end
-    end,
-  })
-end
-
 local align = require('fog-of-war.align')
 local config = require('fog-of-war.config')
 local git = require('fog-of-war.git')
@@ -28,23 +18,37 @@ local sync_timer = assert(vim.uv.new_timer())
 local edit_timer = assert(vim.uv.new_timer())
 local last_idle_sync = 0
 
+-- Listing a directory may take at most this share of the time.
+local SCAN_SHARE = 0.1
+
 ---@param message string
 local function say(message)
   vim.notify('fog-of-war: ' .. message)
 end
 
 ---The project of the current buffer, or of the working directory.
+---@param create? boolean whether a directory may become a project for being asked about
 ---@return FogProject|nil
-function M.current()
+function M.current(create)
   local attached = view.buffers[api.nvim_get_current_buf()]
   if attached then
     return attached.project
   end
-  local root = project.locate(vim.fn.getcwd())
+  local root = project.around(vim.fn.getcwd(), create)
   return root and project.get(root) or nil
 end
 
----Compares every known worktree with its last snapshot, soon.
+---The same for a command, which says so when there is none.
+---@return FogProject|nil
+local function here()
+  local p = M.current(true)
+  if not p then
+    say('no project here: open a file first, home and above are never taken as one')
+  end
+  return p
+end
+
+---Looks for changes in every known project, soon.
 ---@param delay? integer
 function M.sync(delay)
   if not active then
@@ -56,41 +60,66 @@ function M.sync(delay)
     0,
     vim.schedule_wrap(function()
       M.current()
+      local wait
       for _, p in pairs(project.all) do
-        p:sync()
+        -- Open files are always looked at. Listing everything again can wait
+        -- in a directory so large that it would never stop.
+        local pause = p.scanned and p.scan_cost / SCAN_SHARE - (vim.uv.now() - p.scanned) or 0
+        p:sync({ scan = pause <= 0 })
+        wait = pause > 0 and math.min(wait or pause, pause) or wait
+      end
+      if wait and not sync_timer:is_active() then
+        sync_timer:start(math.ceil(wait), 0, vim.schedule_wrap(M.sync))
       end
     end)
   )
 end
 
+---What is left to discover, in words.
+---@param p FogProject
+---@return string
+local function remaining(p)
+  local ranges, files = 0, 0
+  for _, file in ipairs(p:fog()) do
+    local count = #vim.tbl_filter(function(hunk)
+      return hunk.s == align.UNSEEN
+    end, file.hunks)
+    ranges, files = ranges + count, files + (count > 0 and 1 or 0)
+  end
+  local unopened = p:unopened().count
+  return ('%s in %s undiscovered in total%s'):format(
+    status.plural(ranges, 'range'),
+    status.plural(files, 'file'),
+    unopened > 0 and (', %s never opened'):format(status.plural(unopened, 'file')) or ''
+  )
+end
+
 ---Looks for changes in the current project and reports them in one line.
 function M.survey()
-  local p = M.current()
-  if not active or not p then
-    return say(active and 'not in a git worktree' or 'off, :Fog enable switches it on')
+  if not active then
+    return say('off, :Fog enable switches it on')
+  end
+  local p = here()
+  if not p then
+    return
   end
   p:sync({
     done = function(ok, changes)
       if not ok then
         return
       end
-      local files, ranges, total, where = 0, 0, 0, 0
+      local files, ranges = 0, 0
       for _, change in ipairs(changes) do
         files = files + ((change.own or change.status == 'O') and 0 or 1)
         ranges = ranges + (change.ranges or 0)
-      end
-      for _, file in ipairs(p:fog()) do
-        local count = #vim.tbl_filter(function(hunk)
-          return hunk.s == align.UNSEEN
-        end, file.hunks)
-        total, where = total + count, where + (count > 0 and 1 or 0)
       end
       say(
         (
           files == 0 and 'no changes found'
           or ('%s changed, %s'):format(status.plural(files, 'file'), status.plural(ranges, 'new range'))
         )
-          .. ('. %s in %s undiscovered in total'):format(status.plural(total, 'range'), status.plural(where, 'file'))
+          .. '. '
+          .. remaining(p)
       )
     end,
   })
@@ -132,9 +161,8 @@ local function on_read(buf)
   if not attached then
     return
   end
-  attached.text, attached.steps = api.nvim_buf_get_lines(buf, 0, -1, false), {}
-  attached.project:observe(attached.rel, 'read', attached.text)
-  -- Paints from the last snapshot right away; the sync corrects it.
+  attached.text, attached.step = view.text(buf), nil
+  -- Paints from what is remembered right away; the sync corrects it.
   git.spawn(function()
     attached.project:load(attached.rel)
     view.draw(buf)
@@ -147,21 +175,21 @@ end
 ---@param buf integer
 ---@param file string
 local function on_write(buf, file)
-  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-  local root, rel = project.locate(file)
+  local root, rel, flat = project.locate(file)
   if not root or not rel then
     return
   end
   local attached = view.attach(buf)
   local own = attached and attached.rel == rel and attached.project.root == root
-  local from, p = own and attached.text or {}, project.get(root)
-  for _, step in ipairs(own and attached.steps or {}) do
-    p:observe(rel, 'write', step.lines, from, step.writing)
-    from = step.lines
+  local from, p = own and attached.text or '', project.get(root, flat)
+  if own and attached.step then
+    p:observe(rel, attached.step.text, from, attached.step.tx)
+    from = attached.step.text
   end
-  p:observe(rel, 'write', lines, from)
+  local text = view.text(buf)
+  p:observe(rel, text, from, p.tx)
   if own then
-    attached.text, attached.steps = lines, {}
+    attached.text, attached.step = text, nil
   end
   M.sync()
 end
@@ -244,7 +272,7 @@ local function wire()
     -- A save nobody has weighed yet would come back as foreign next time.
     local function settled()
       for _, p in pairs(project.all) do
-        if p.busy or p:unsettled() then
+        if p:unsettled() then
           return false
         end
       end
@@ -252,7 +280,7 @@ local function wire()
     end
     for _, p in pairs(project.all) do
       if p:unsettled() then
-        p:sync()
+        p:sync({ scan = false })
       end
     end
     vim.wait(3000, settled, 10)
@@ -311,38 +339,86 @@ function M.setup(options)
   end
 end
 
----Declares that what is typed in this editor from now on is new content to
----explore, for when whoever is typing is not whoever will need to know the code.
----@param on? boolean nil toggles
-function M.write(on)
-  local p = M.current()
+---Announces that what is saved from now on is new to discover, for when whoever
+---is typing is not whoever will need to know the code. Nothing is discovered
+---until `commit` or `rollback`.
+function M.begin()
+  local p = here()
   if not p then
-    return say('not in a git worktree')
+    return
+  elseif p.tx then
+    return say('already begun, :Fog commit or :Fog rollback ends it')
   end
-  if on == nil then
-    on = not p.writing
+  p.tx = ('%d-%d-%d'):format(os.time(), vim.uv.os_getpid(), vim.uv.hrtime() % 1e6)
+  say('begun: what you save from now on is new to discover, until :Fog commit or :Fog rollback')
+  minimap.render()
+end
+
+---Ends an announcement. What was written under it stays to be discovered.
+function M.commit()
+  local p = here()
+  if not p then
+    return
+  elseif not p.tx then
+    return say('nothing to commit, :Fog begin comes first')
   end
-  if on ~= p.writing then
-    -- Unsaved text belongs to the side of the announcement it was typed on.
-    for buf, attached in pairs(view.buffers) do
-      if attached.project == p and vim.bo[buf].modified then
-        table.insert(attached.steps, { lines = api.nvim_buf_get_lines(buf, 0, -1, false), writing = p.writing })
-      end
+  local tx = p.tx
+  for buf, attached in pairs(view.buffers) do
+    if attached.project == p and vim.bo[buf].modified then
+      -- Written before the end, even if it gets saved after it.
+      attached.step = { text = view.text(buf), tx = tx }
     end
   end
-  p.writing = on
-  say(on and 'writing: what you type from now on is new to discover, until :Fog write off' or 'done writing')
+  p.tx = nil
+  p:sync({
+    scan = false,
+    done = function()
+      local files, lines = 0, 0
+      for rel in pairs(p.state.foggy) do
+        local count = 0
+        for _, mark in pairs(p:latest(rel).marks) do
+          count = count + (mark.t == tx and mark.s ~= align.KNOWN and 1 or 0)
+        end
+        files, lines = files + (count > 0 and 1 or 0), lines + count
+      end
+      say(('committed: %s in %s to discover'):format(status.plural(lines, 'line'), status.plural(files, 'file')))
+      view.look()
+    end,
+  })
+  minimap.render()
+end
+
+---Cancels an announcement. What was written under it becomes known.
+function M.rollback()
+  local p = here()
+  if not p then
+    return
+  elseif not p.tx then
+    return say('nothing to roll back, :Fog begin comes first')
+  end
+  local tx = p.tx
+  p.tx = nil
+  local lines = p:rollback(tx)
+  say(('rolled back: %s known again'):format(status.plural(lines, 'line')))
+  view.look()
   minimap.render()
 end
 
 ---Toggles the overlay.
 function M.minimap()
-  local p = M.current()
-  if not p then
-    return say('not in a git worktree')
+  local p = here()
+  if p then
+    M.sync()
+    minimap.toggle(p)
   end
-  M.sync()
-  minimap.toggle(p)
+end
+
+---Opens the overlay on the history of the map: every batch and its steps.
+function M.timeline()
+  local p = here()
+  if p then
+    minimap.open(p, 'timeline')
+  end
 end
 
 ---Explains a line or a selection: its state, where it came from, what is left.
@@ -352,7 +428,7 @@ function M.status(opts)
   if not active then
     return say('off, :Fog enable switches it on')
   elseif not view.buffers[buf] then
-    return say('this buffer is not a file in a git worktree')
+    return say('this buffer is not a file')
   end
   if not range then
     local row = api.nvim_win_get_cursor(0)[1]
@@ -367,9 +443,9 @@ end
 ---@param opts? { unseen?: boolean, range?: integer[] } `unseen` includes what was never on screen
 function M.ack(scope, opts)
   opts = opts or {}
-  local buf, p = api.nvim_get_current_buf(), M.current()
+  local buf, p = api.nvim_get_current_buf(), here()
   if not p then
-    return say('not in a git worktree')
+    return
   end
   if opts.range or scope == nil or scope == 'hunk' then
     local rows = {}
@@ -388,43 +464,69 @@ function M.ack(scope, opts)
 
   local attached = view.buffers[buf]
   if scope == 'file' and not attached then
-    return say('this buffer is not a file in a git worktree')
+    return say('this buffer is not a file')
   end
-  local done, left = p:acknowledge(scope == 'file' and attached.rel or nil, opts.unseen == true)
-  say(('acknowledged %d lines%s'):format(done, left > 0 and (', %d not seen yet'):format(left) or ''))
+  say(status.acknowledged(p:acknowledge(scope == 'file' and attached.rel or nil, opts.unseen == true)))
 end
 
----Jumps to the closest place to explore, across files. Undiscovered places
----come first; once there are none, it walks the discovered ones.
+---Jumps to the closest place to explore, across files. What is new comes first,
+---then files nobody ever opened, those git ignores last, then what was
+---discovered but not acknowledged.
 ---@param direction 1|-1
 function M.jump(direction)
-  local p = M.current()
+  local p = here()
   if not p then
-    return say('not in a git worktree')
+    return
   end
   local attached = view.buffers[api.nvim_get_current_buf()]
-  local here, row = attached and attached.rel or '', api.nvim_win_get_cursor(0)[1]
+  local at_path, row = attached and attached.project == p and attached.rel or '', api.nvim_win_get_cursor(0)[1]
+
+  ---@param list { path: string, line: integer }[] in order
+  local function go(list)
+    local target
+    for i = direction == 1 and 1 or #list, direction == 1 and #list or 1, direction do
+      local at = list[i]
+      local order = at.path == at_path and at.line - row or (at.path > at_path and 1 or -1)
+      if order * direction > 0 then
+        target = at
+        break
+      end
+    end
+    target = target or list[direction == 1 and 1 or #list]
+    minimap.go(p.root .. '/' .. target.path, target.line)
+  end
+
   local places = { {}, {} }
   for _, file in ipairs(p:fog()) do
     for _, hunk in ipairs(file.hunks) do
       table.insert(places[hunk.s], { path = file.path, line = hunk.first })
     end
   end
-  local list = #places[align.UNSEEN] > 0 and places[align.UNSEEN] or places[align.SEEN]
-  if #list == 0 then
-    return say('nothing left to explore')
+  if #places[align.UNSEEN] > 0 then
+    return go(places[align.UNSEEN])
+  elseif p:unopened().count == 0 then
+    return #places[align.SEEN] > 0 and go(places[align.SEEN]) or say('nothing left to explore')
   end
-  local target
-  for i = direction == 1 and 1 or #list, direction == 1 and #list or 1, direction do
-    local at = list[i]
-    local order = at.path == here and at.line - row or (at.path > here and 1 or -1)
-    if order * direction > 0 then
-      target = at
-      break
+  git.spawn(function()
+    local tracked, all, own = p:tracked(), {}, {}
+    for dir in pairs(p:unopened().dirs) do
+      for _, rel in ipairs(p:unopened_in(dir)) do
+        -- The one on screen is being looked at already.
+        if rel ~= at_path then
+          all[#all + 1] = { path = rel, line = 1 }
+          own[#own + 1] = tracked and tracked[rel] and all[#all] or nil
+        end
+      end
     end
-  end
-  target = target or list[direction == 1 and 1 or #list]
-  minimap.go(p.root .. '/' .. target.path, target.line)
+    local list = #own > 0 and own or all
+    if #list == 0 then
+      return say('nothing else to explore')
+    end
+    table.sort(list, function(a, b)
+      return a.path < b.path
+    end)
+    go(list)
+  end)
 end
 
 function M.next()
@@ -440,29 +542,31 @@ end
 ---@param target string 'all' or a revision
 ---@param opts? { force?: boolean } `force` does not ask
 function M.cover(target, opts)
-  local p = M.current()
+  local p = here()
   if not p then
-    return say('not in a git worktree')
+    return
   elseif not target then
     return say("cover needs 'all' or a revision")
   end
+  local rev = target
   git.spawn(function()
     p:init()
-    local base
-    if target == 'all' then
-      base = p:empty_tree()
-    else
-      base = git.try(
+    if target ~= 'all' then
+      if not p.git then
+        return say('a revision needs git, and there is none here')
+      end
+      local tree = git.try(
         p.root,
         { 'rev-parse', '--verify', '--quiet', '--end-of-options', target .. '^{tree}' },
-        { env = p.pin }
+        { env = p.git }
       )
-      if not base then
+      if not tree then
         return say('unknown revision ' .. target)
       end
+      target = vim.trim(tree)
     end
-    local question = target == 'all' and 'Every line becomes undiscovered again.'
-      or ('What changed since %s becomes undiscovered, everything else becomes known.'):format(target)
+    local question = rev == 'all' and 'Every line becomes undiscovered again.'
+      or ('What changed since %s becomes undiscovered, everything else becomes known.'):format(rev)
     if
       not (opts and opts.force)
       and vim.fn.confirm(
@@ -477,14 +581,13 @@ function M.cover(target, opts)
     then
       return say('nothing was covered')
     end
-    p:sync({
-      base = vim.trim(base),
-      done = function(ok)
-        if ok then
-          say(status.plural(#p:fog(), 'file') .. ' to explore')
-        end
-      end,
-    })
+    while p.busy or not p.ready do
+      git.await(function(resume)
+        vim.defer_fn(resume, 20)
+      end)
+    end
+    p:cover(target ~= 'all' and target or nil)
+    say(remaining(p))
   end)
 end
 

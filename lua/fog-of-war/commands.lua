@@ -20,13 +20,16 @@ M.list = {
     usage = ':Fog [map]',
     brief = 'Toggle the minimap',
     detail = {
-      'Every place left to explore, as a tree. Inside it:',
+      'Every place left to explore, as a tree. Files nobody ever opened are',
+      'counted per directory and listed once you unfold it. Inside it:',
       '',
       '  <CR>        go there',
       '  o, <Tab>    fold or unfold',
       '  a           acknowledge what was seen below this node',
       '  A           acknowledge everything below this node',
       '  r           sync',
+      '  <, >        the map as it was one step earlier or later',
+      '  t           the timeline, see :Fog help timeline',
       '  q, <Esc>    close',
     },
     run = function()
@@ -38,8 +41,8 @@ M.list = {
     usage = ':Fog next',
     brief = 'Go to the next place to explore',
     detail = {
-      'Walks across files. Undiscovered places come first; once there are none',
-      'left it walks the discovered ones.',
+      'Walks across files. Undiscovered places come first, then files nobody ever',
+      'opened, then what was discovered but not acknowledged.',
     },
     run = function()
       fog().next()
@@ -59,9 +62,13 @@ M.list = {
     usage = ':[range]Fog status',
     brief = 'Explain the line under the cursor, or the selection',
     detail = {
-      'Whether it is undiscovered, discovered or known, who wrote it and in which',
-      'commit, the block it belongs to, how much is left, and what to do next.',
+      'Whether it is undiscovered, discovered or known, and when it was found,',
+      'discovered and acknowledged. Who wrote it and in which commit, the block it',
+      'belongs to, how much is left, and what to do next.',
       'A selection gets a summary and one line per place in it.',
+      '',
+      'Times are missing where there is nothing to tell: for what was on screen',
+      'before this was installed, or taken as known by :Fog cover.',
       '',
       'Run it again to move into the window, q closes it.',
     },
@@ -79,7 +86,10 @@ M.list = {
       '  all     what you have seen in the project',
       '',
       'With a range or a selection, exactly those lines.',
-      'With ! file and all include lines that were never on screen.',
+      'With ! file and all include lines that were never on screen, and files',
+      'that were never opened.',
+      '',
+      'Every acknowledgement ends a batch, see :Fog help timeline.',
     },
     complete = { 'hunk', 'file', 'all' },
     run = function(args, opts)
@@ -87,30 +97,72 @@ M.list = {
     end,
   },
   {
-    name = 'write',
-    usage = ':Fog write [on|off]',
-    brief = 'Announce that what you write from now on is new to discover',
+    name = 'timeline',
+    usage = ':Fog timeline',
+    brief = 'Browse how the map looked at any moment',
+    detail = {
+      'History comes in batches. One batch is everything between two',
+      'acknowledgements. Each time new code appears is a step of it, and the',
+      'acknowledgement is its end. Opens the minimap on the list of them:',
+      '',
+      '  <CR>        show the map as it was at that step',
+      '  <, >        one step earlier or later',
+      '  [, ]        one batch earlier or later',
+      '  t           back to the list, and from there to the present',
+      '  q, <Esc>    close',
+      '',
+      'A + marks the files a step brought something new to.',
+    },
+    run = function()
+      fog().timeline()
+    end,
+  },
+  {
+    name = 'begin',
+    usage = ':Fog begin',
+    brief = 'Announce that what you save from now on is new to discover',
     detail = {
       'For when whoever is typing is not whoever will need to know the code:',
       '',
-      '  :Fog write on     I start now',
-      '  ...               edit and save as usual',
-      '  :Fog write off    I am done',
+      '  :Fog begin       I start now',
+      '  ...              edit and save as usual',
+      '  :Fog commit      I am done, all of it is to be discovered',
+      '  :Fog rollback    never mind, all of it is known after all',
       '',
-      'What was written in between becomes undiscovered once saved. What you',
-      'typed before or after does not. Nothing is discovered by being on screen',
-      'while this is on. Toggles without an argument, and ends with Neovim.',
+      'Covers every save, so text that was typed but not saved when you began is',
+      'included. Nothing is discovered by being on screen until it ends. Leaving',
+      'Neovim commits.',
       '',
-      'Writers outside Neovim do the same with `fog write on` and',
-      '`fog write off` from bin/fog. That never marks your own saves.',
+      'Writers outside Neovim do the same with `fog begin` and `fog commit` from',
+      'bin/fog. That never marks your own saves.',
     },
-    complete = { 'on', 'off' },
-    run = function(args)
-      local on = nil
-      if args[1] then
-        on = args[1] == 'on'
-      end
-      fog().write(on)
+    run = function()
+      fog().begin()
+    end,
+  },
+  {
+    name = 'commit',
+    usage = ':Fog commit',
+    brief = 'End the announcement, keep what was written to be discovered',
+    detail = {
+      'What you save from now on is known again, and what is undiscovered is',
+      'discovered by being on screen again. Text not saved yet still counts as',
+      'written under the announcement. Has nothing to do with git commit.',
+    },
+    run = function()
+      fog().commit()
+    end,
+  },
+  {
+    name = 'rollback',
+    usage = ':Fog rollback',
+    brief = 'Cancel the announcement, take what was written as known',
+    detail = {
+      'Only concerns the fog: the text stays as it is. What others changed in the',
+      'meantime stays to be discovered.',
+    },
+    run = function()
+      fog().rollback()
     end,
   },
   {
@@ -123,9 +175,10 @@ M.list = {
       '                        undiscovered, everything else becomes known',
       '',
       'Throws away what you have discovered and acknowledged in the project, and',
-      'that cannot be undone. Asks first, unless given a !.',
+      'that cannot be undone. The timeline keeps it. Asks first, unless given a !.',
+      'A revision needs git.',
       '',
-      'Not needed for a repository you open for the first time: all of it is',
+      'Not needed for a project you open for the first time: all of it is',
       'undiscovered already.',
     },
     run = function(args, opts)
@@ -141,7 +194,7 @@ M.list = {
     brief = 'Look for changes now, and say what was found',
     detail = {
       'Tells how many files changed since the last look, in how many separate',
-      'ranges, and how much is undiscovered in total.',
+      'ranges, and how much is undiscovered or was never opened.',
       '',
       'Rarely needed: it also happens on focus, on reading and writing files, and',
       'when idle. So changes may have been found before you asked.',

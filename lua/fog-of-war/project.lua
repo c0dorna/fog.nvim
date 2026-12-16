@@ -1,84 +1,162 @@
----One git worktree, the last state of it this editor accounted for, and what in
----it is still foggy.
+---One directory of code and what has been seen of it.
 ---
----A sync snapshots the worktree into a private index and compares it with the
----previous snapshot. Whatever differs is foreign, unless a save made in this
----editor explains it.
+---Nobody has seen a file until something is remembered about it. What is
+---remembered is the state of each line next to a fingerprint of it, so the
+---state can follow the line through later changes. A sync lists the directory
+---and compares it with the last listing. Whatever differs is foreign, unless a
+---save made in this editor explains it. Git adds authors when there is any.
 local M = {}
 
 local align = require('fog-of-war.align')
 local authors = require('fog-of-war.authors')
 local config = require('fog-of-war.config')
 local git = require('fog-of-war.git')
+local pool = require('fog-of-war.pool')
+local shards = require('fog-of-war.shards')
 local store = require('fog-of-war.store')
+local timeline = require('fog-of-war.timeline')
+local worker = require('fog-of-war.worker')
 
 local uv = vim.uv
 
 -- Enough to recognise a file across a handful of branches.
 local MAX_VERSIONS = 6
--- Files handled between two chances for the editor to breathe.
-local CHUNK = 200
+-- New files read at once to say how much is in them. With more than that it is
+-- enough to know that they are there until somebody opens one.
+local FRESH = 200
 local BLAME_JOBS = 4
 -- Contributors of further files are looked up once those files are opened.
 local BLAME_BACKGROUND = 300
+-- How much is read after acknowledging files nobody opened, so that later
+-- changes to them can be told line by line.
+local BAKE_BYTES = 256 * 1024 * 1024
+local BAKE_FLUSH = 200
+-- Nanoseconds of background work between two chances for the editor to react.
+local BREATH = 8e6
+
+---@class FogRecord
+---@field gone? boolean not on disk right now
+---@field versions { text: string, marks: table<integer, FogMark> }[] the last one is what is on disk
+
+---@class FogState
+---@field born? integer first visit
+---@field surveyed? boolean whether the first listing is complete
+---@field rules table<string, FogMark> what files without a record count as, by path or by directory/
+---@field opened table<string, boolean> files with a record that would be undiscovered without it
+---@field foggy table<string, table[]> hunks left in files with a record, `{ first, last, state, author|0 }`
+---@field baked? boolean
 
 ---@class FogProject
 ---@field root string
----@field state { tree?: string, files: table<string, { gone?: boolean, versions: table[] }> }
----@field writing boolean saves from this editor count as new content
+---@field flat boolean only the files directly in the root
+---@field state FogState
+---@field tx string|nil the announcement being written under
 local Project = {}
 Project.__index = Project
 
 ---@type table<string, FogProject>
 M.all = {}
 
----Called with (project, changed_paths|nil) whenever marks may have changed.
----@type fun(project: FogProject, paths: string[]|nil)[]
+---Called with (project, changed_paths) whenever marks may have changed.
+---@type fun(project: FogProject, paths: string[])[]
 M.listeners = {}
+
+---Where everything remembered about a directory lives.
+---@param root string
+---@param flat? boolean
+---@return string
+local function storage(root, flat)
+  local name = vim.fs.basename(root):gsub('[^%w._-]', '_')
+  return ('%s/worktrees/%s-%s%s'):format(
+    config.options.data,
+    name,
+    vim.fn.sha256(root):sub(1, 12),
+    flat and '.flat' or ''
+  )
+end
+
+---@param path string
+---@param dir string
+---@return boolean
+local function inside(path, dir)
+  return path == dir or vim.startswith(path, dir == '/' and dir or dir .. '/')
+end
+
+---The project around a directory, as far as one can be told: a git worktree, or
+---a directory that has been a project before.
+---@param dir string
+---@param create? boolean take the directory itself otherwise, unless it is home or above
+---@return string|nil root
+function M.around(dir, create)
+  dir = uv.fs_realpath(dir) or dir
+  local root = uv.fs_stat(dir .. '/.git') and dir or vim.fs.root(dir, '.git')
+  local parent = dir
+  while not root do
+    root = uv.fs_stat(storage(parent)) and parent or nil
+    if parent == vim.fs.dirname(parent) then
+      break
+    end
+    parent = vim.fs.dirname(parent)
+  end
+  local home = uv.fs_realpath(vim.env.HOME or '/') or '/'
+  return root or create and not inside(home, dir) and dir or nil
+end
 
 ---@param path string
 ---@return string|nil root
 ---@return string|nil rel nil when `path` is the root itself
+---@return boolean|nil flat whether the project is nothing but the directory of the file
 function M.locate(path)
   -- A file that is yet to be written still has a directory to resolve.
   local dir = uv.fs_realpath(vim.fs.dirname(path))
   path = uv.fs_realpath(path) or (dir and vim.fs.joinpath(dir, vim.fs.basename(path))) or path
-  local root = vim.fs.root(path, '.git')
-  if not root or vim.startswith(path, root .. '/.git/') then
+  if inside(path, uv.fs_realpath(config.options.data) or config.options.data) or path == '/' then
     return nil
   end
-  return root, path ~= root and path:sub(root == '/' and 2 or #root + 2) or nil
+  local root = vim.fs.root(path, '.git')
+  if root and inside(path, root .. '/.git') then
+    return nil
+  end
+  dir = vim.fs.dirname(path)
+  local cwd, flat = uv.fs_realpath(vim.fn.getcwd()), false
+  root = root or M.around(dir) or cwd and inside(dir, cwd) and M.around(cwd, true) or nil
+  if not root then
+    root, flat = dir, true
+  end
+  return root, path ~= root and path:sub(root == '/' and 2 or #root + 2) or nil, flat
 end
 
----Where everything remembered about a worktree lives.
 ---@param root string
----@return string
-local function storage(root)
-  local name = vim.fs.basename(root):gsub('[^%w._-]', '_')
-  return ('%s/projects/%s-%s'):format(config.options.data, name, vim.fn.sha256(root):sub(1, 12))
-end
-
----@param root string
+---@param flat? boolean
 ---@return FogProject
-function M.get(root)
-  if not M.all[root] then
-    local dir = storage(root)
-    vim.fn.mkdir(dir .. '/objects', 'p')
-    -- Snapshots hold file contents, whatever the permissions of the originals.
-    uv.fs_chmod(config.options.data .. '/projects', 448)
-    M.all[root] = setmetatable({
+function M.get(root, flat)
+  local key = root .. (flat and '//' or '')
+  if not M.all[key] then
+    local dir = storage(root, flat)
+    vim.fn.mkdir(dir, 'p')
+    uv.fs_chmod(config.options.data .. '/worktrees', 448)
+    M.all[key] = setmetatable({
       root = root,
+      flat = flat or false,
       dir = dir,
-      state = { files = {} },
-      blobs = {},
+      state = { rules = {}, opened = {}, foggy = {} },
+      index = shards.new(dir .. '/index', 64),
+      records = shards.new(dir .. '/records', 256),
+      timeline = timeline.new(dir .. '/timeline'),
+      -- Records of open files that nothing has been seen of yet.
+      virtual = {},
+      decoded = setmetatable({}, { __mode = 'k' }),
       saves = {},
       open = {},
       blaming = {},
-      writing = false,
+      own = {},
+      -- What the next event in the timeline has to tell.
+      dirty = {},
+      ruled = {},
     }, Project)
-    M.all[root]:reload()
+    M.all[key]:reload()
   end
-  return M.all[root]
+  return M.all[key]
 end
 
 function Project:notify(paths)
@@ -90,308 +168,422 @@ end
 ---Picks up what another Neovim instance saved. Synchronous, so a change made
 ---right after it cannot lose somebody else's.
 function Project:reload()
-  local path = self.dir .. '/state.json'
+  local path = self.dir .. '/state'
   local stamp = store.stamp(path)
-  if stamp == self.stamp then
-    return
+  if stamp ~= self.stamp then
+    local raw, err = store.read(path, vim.mpack)
+    if err then
+      git.report(err)
+    end
+    self.stamp, self.counted = stamp, nil
+    self.state = vim.tbl_extend('keep', raw or {}, { rules = {}, opened = {}, foggy = {} })
   end
-  local raw, err = store.read(path)
-  if err then
-    git.report(err)
-  end
-  self.stamp = stamp
-  self.state = { tree = raw and raw.tree, files = {} }
-  for rel, entry in pairs(raw and raw.files or {}) do
-    self.state.files[rel] = {
-      gone = entry.gone,
-      versions = vim.tbl_map(function(v)
-        return { sha = v[1], marks = align.decode(v[2]) }
-      end, entry.versions),
-    }
+  self.records:refresh()
+  if self.index:refresh() then
+    self.counted = nil
   end
 end
 
-function Project:save()
-  local path = self.dir .. '/state.json'
-  local files = vim.empty_dict()
-  for rel, entry in pairs(self.state.files) do
-    files[rel] = {
-      gone = entry.gone,
-      versions = vim.tbl_map(function(v)
-        return { v.sha, align.encode(v.marks) }
-      end, entry.versions),
-    }
+---Writes everything changed since the last call, and what happened to the
+---timeline.
+---@param kind? string what to call it there, nil leaves it for the next event
+---@param now? integer
+---@param info? { c?: integer, l?: integer }
+function Project:commit(kind, now, info)
+  self.records:flush()
+  store.write(self.dir .. '/state', self.state, vim.mpack)
+  self.stamp, self.counted = store.stamp(self.dir .. '/state'), nil
+  if not kind then
+    return
   end
-  store.write(path, { tree = self.state.tree, files = files })
-  self.stamp = store.stamp(path)
+  local event = vim.tbl_extend('force', { k = kind, t = now or os.time() }, info or {})
+  if kind ~= 'seen' and kind ~= 'edit' and kind ~= 'blame' then
+    event.u = self:unopened().count
+  end
+  for rel in pairs(self.dirty) do
+    event.f = event.f or {}
+    event.f[rel] = self.state.foggy[rel] or 0
+  end
+  for prefix in pairs(self.ruled) do
+    event.r = event.r or {}
+    event.r[prefix] = self.state.rules[prefix] or 0
+  end
+  self.dirty, self.ruled = {}, {}
+  self.timeline:append(event)
+end
+
+---What a file nobody opened counts as.
+---@param rel string
+---@return FogMark
+function Project:rule(rel)
+  local rules = self.state.rules
+  while not rules[rel] and rel ~= '' do
+    rel = rel:match('^(.*/)[^/]+/?$') or ''
+  end
+  return rules[rel] or { s = align.UNSEEN, n = self.state.born }
+end
+
+---@param prefix string a file, a directory with a trailing slash, or '' for everything
+---@param rule FogMark|nil
+function Project:set_rule(prefix, rule)
+  local rules, opened = self.state.rules, self.state.opened
+  if prefix == '' or prefix:sub(-1) == '/' then
+    for below in pairs(rules) do
+      rules[below] = not vim.startswith(below, prefix) and rules[below] or nil
+    end
+  end
+  if rules[prefix] ~= rule then
+    rules[prefix], self.ruled[prefix] = rule, true
+  end
+  for rel in pairs(rule and rule.s == align.KNOWN and opened or {}) do
+    opened[rel] = not vim.startswith(rel, prefix) and opened[rel] or nil
+  end
+  self.counted = nil
 end
 
 ---@param rel string
----@return table|nil version the one matching what is on disk
+---@return FogRecord|nil
+function Project:record(rel)
+  local item = self.records:get(rel)
+  if not item then
+    return self.virtual[rel]
+  end
+  if not self.decoded[item] then
+    self.decoded[item] = {
+      gone = item.g,
+      versions = vim.tbl_map(function(v)
+        return { text = v[1], marks = align.decode(v[2]) }
+      end, item.v),
+    }
+  end
+  return self.decoded[item]
+end
+
+---Remembers a file. `commit` has to follow.
+---@param rel string
+---@param record FogRecord
+function Project:put(rel, record)
+  local item = {
+    g = record.gone,
+    v = vim.tbl_map(function(v)
+      return { v.text, align.encode(v.marks) }
+    end, record.versions),
+  }
+  self.records:set(rel, item)
+  self.decoded[item], self.virtual[rel] = record, nil
+  local state = self.state
+  if self:rule(rel).s == align.UNSEEN then
+    state.opened[rel] = true
+  end
+  local hunks = not record.gone
+      and vim.tbl_map(function(h)
+        return { h.first, h.last, h.s, h.a or 0 }
+      end, align.hunks(record.versions[#record.versions].marks))
+    or {}
+  hunks = #hunks > 0 and hunks or nil
+  if not vim.deep_equal(hunks, state.foggy[rel]) then
+    state.foggy[rel], self.dirty[rel] = hunks, true
+  end
+end
+
+---@param rel string
+---@return { text: string, marks: table<integer, FogMark> }|nil version the one matching what is on disk
 function Project:latest(rel)
-  local entry = self.state.files[rel]
-  return entry and not entry.gone and entry.versions[#entry.versions] or nil
+  local record = self:record(rel)
+  return record and not record.gone and record.versions[#record.versions] or nil
 end
 
----Versions of a file with their text, as far as it is in memory.
-function Project:versions(rel)
-  local entry = self.state.files[rel]
-  return vim.tbl_map(function(v)
-    return { lines = self.blobs[v.sha] or nil, marks = v.marks }
-  end, entry and entry.versions or {})
+---@param rel string
+---@return string dir
+---@return string name
+local function split(rel)
+  local dir, name = rel:match('^(.*/)([^/]+)$')
+  return dir or '', name or rel
 end
 
----Awaits the text of every given blob.
-function Project:fetch(shas)
-  local missing = {}
-  for sha in pairs(shas) do
-    if self.blobs[sha] == nil then
-      missing[#missing + 1] = sha
+---@param entries string|nil
+---@return table<string, string> stamps by name
+local function parse(entries)
+  local out = {}
+  for name, stamp in (entries or ''):gmatch('([^%z]+)%z([^%z]+)%z') do
+    out[name] = stamp
+  end
+  return out
+end
+
+---What the last listing says about a file.
+---@param rel string
+---@return string|nil stamp
+function Project:listed(rel)
+  local dir, name = split(rel)
+  local entries, at = self.index:get(dir) or '', 1
+  -- Searched, not parsed: this is asked for many files of large directories.
+  while true do
+    local first, last = entries:find(name .. '\0', at, true)
+    if not first then
+      return nil
+    elseif first == 1 or entries:byte(first - 1) == 0 then
+      return entries:match('^[^%z]+', last + 1)
+    end
+    at = first + 1
+  end
+end
+
+---@param rel string
+---@param stamp string|nil
+function Project:list(rel, stamp)
+  local dir, name = split(rel)
+  local entries = parse(self.index:get(dir))
+  if entries[name] == stamp then
+    return
+  end
+  entries[name] = stamp
+  local out = {}
+  for other, value in vim.spairs(entries) do
+    vim.list_extend(out, { other, value })
+  end
+  out[#out + 1] = ''
+  self.index:set(dir, #out > 1 and table.concat(out, '\0') or nil)
+  self.counted = nil
+end
+
+---Files nobody ever opened.
+---@return { count: integer, dirs: table<string, integer> } unopened `dirs` leaves out subdirectories
+function Project:unopened()
+  if self.counted then
+    return self.counted
+  end
+  local dirs, state = {}, self.state
+  for dir, entries in self.index:each() do
+    local files = self:rule(dir).s == align.UNSEEN and select(2, entries:gsub('%z', '')) / 2 or 0
+    dirs[dir] = files
+  end
+  -- Corrections for the files that are not what their directory says.
+  local special = {}
+  for rel in pairs(state.opened) do
+    special[rel] = true
+  end
+  for rel in pairs(state.rules) do
+    special[rel] = rel ~= '' and rel:sub(-1) ~= '/' or nil
+  end
+  local listings = {}
+  for rel in pairs(special) do
+    local dir, name = split(rel)
+    listings[dir] = listings[dir] or parse(self.index:get(dir))
+    if listings[dir][name] then
+      local counted = self:rule(dir).s == align.UNSEEN
+      local unopened = self:rule(rel).s == align.UNSEEN and not state.opened[rel]
+      dirs[dir] = dirs[dir] + (unopened and 1 or 0) - (counted and 1 or 0)
     end
   end
-  for sha, lines in pairs(git.blobs(self.root, self.env, missing, config.options.max_file_size)) do
-    self.blobs[sha] = lines
+  local count = 0
+  for dir, files in pairs(dirs) do
+    count = count + files
+    dirs[dir] = files > 0 and files or nil
   end
-  for _, sha in ipairs(missing) do
-    self.blobs[sha] = self.blobs[sha] or false
-  end
+  self.counted = { count = count, dirs = dirs }
+  return self.counted
 end
 
----Awaits everything needed to paint and edit the marks of one file.
-function Project:load(rel)
-  self:init()
-  local shas = {}
-  for _, v in ipairs((self.state.files[rel] or { versions = {} }).versions) do
-    shas[v.sha] = true
+---@param dir string with a trailing slash, '' for the root
+---@return string[] files nobody opened directly in a directory, in order
+function Project:unopened_in(dir)
+  local out = {}
+  for name in (self.index:get(dir) or ''):gmatch('([^%z]+)%z[^%z]+%z') do
+    local rel = dir .. name
+    if not self.state.opened[rel] and self:rule(rel).s == align.UNSEEN then
+      out[#out + 1] = rel
+    end
   end
-  self:fetch(shas)
+  return out
 end
 
+---Awaits what git knows about this directory, if anything.
 function Project:init()
-  if self.env then
+  if self.git or (self.git == false and not uv.fs_stat(self.root .. '/.git')) then
+    return
+  end
+  self.git = false
+  if not uv.fs_stat(self.root .. '/.git') then
     return
   end
   -- The worktree is the directory holding `.git`. Left to itself git would
   -- take `core.worktree`, or an enclosing repository when this one is broken.
-  local paths = vim.split(
-    git.git(self.root, {
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-path',
-      'index',
-      '--git-path',
-      'objects',
-      '--absolute-git-dir',
-    }, { env = { GIT_CEILING_DIRECTORIES = vim.fs.dirname(self.root) } }),
-    '\n'
+  local dir = git.try(
+    self.root,
+    { 'rev-parse', '--path-format=absolute', '--absolute-git-dir' },
+    { env = { GIT_CEILING_DIRECTORIES = vim.fs.dirname(self.root) } }
   )
-  self.pin = { GIT_DIR = paths[3], GIT_WORK_TREE = self.root }
-  self.real_index = paths[1]
-  self.own = {}
-  for _, email in
-    ipairs(vim.list_extend({ git.try(self.root, { 'config', 'user.email' }, { env = self.pin }) }, config.options.me))
-  do
-    self.own[authors.normalize(vim.trim(email))] = true
+  if not dir then
+    return
   end
-  self.env = vim.tbl_extend('force', self.pin, {
-    GIT_INDEX_FILE = self.dir .. '/index',
-    GIT_OBJECT_DIRECTORY = self.dir .. '/objects',
-    GIT_ALTERNATE_OBJECT_DIRECTORIES = paths[2],
-  })
+  local pin = { GIT_DIR = vim.trim(dir), GIT_WORK_TREE = self.root }
+  local own = {}
+  for _, email in
+    ipairs(vim.list_extend({ git.try(self.root, { 'config', 'user.email' }, { env = pin }) }, config.options.me))
+  do
+    own[authors.normalize(vim.trim(email))] = true
+  end
+  self.own, self.git = own, pin
 end
 
----Awaits the tree with nothing in it, whatever hash the repository uses.
----@return string sha
-function Project:empty_tree()
-  return vim.trim(git.git(self.root, { 'hash-object', '-t', 'tree', '--stdin' }, { env = self.env, stdin = '' }))
+---Awaits the environment for a git call that looks at files. The configuration
+---can change between two calls, so it is read every time.
+---@return table
+function Project:git_env()
+  return vim.tbl_extend('force', self.git, git.disarm(self.root, self.git))
+end
+
+---Awaits the files git does not ignore.
+---@return table<string, boolean>|nil nil without git
+function Project:tracked()
+  self:init()
+  local raw = self.git
+    and git.try(self.root, { 'ls-files', '-z', '--cached', '--others', '--exclude-standard' }, { env = self:git_env() })
+  if not raw then
+    return nil
+  end
+  local out = {}
+  for rel in raw:gmatch('[^%z]+') do
+    out[rel] = true
+  end
+  return out
 end
 
 ---A worktree seen for the first time starts from what is known in the sibling
----used last. Otherwise a branch somebody prepared in a fresh worktree would be
----taken as known just because nobody had opened it before.
+---used last. Otherwise everything would have to be explored again for every
+---branch that gets a worktree.
+---@return boolean
 function Project:inherit()
   local newest, from = 0, nil
   for path in
-    (git.try(self.root, { 'worktree', 'list', '--porcelain' }, { env = self.pin }) or ''):gmatch('worktree ([^\n]+)')
+    (self.git and git.try(self.root, { 'worktree', 'list', '--porcelain' }, { env = self.git }) or ''):gmatch(
+      'worktree ([^\n]+)'
+    )
   do
     local dir = storage(uv.fs_realpath(path) or path)
-    local stat = dir ~= self.dir and uv.fs_stat(dir .. '/state.json')
+    local stat = dir ~= self.dir and uv.fs_stat(dir .. '/state')
     if stat and stat.mtime.sec >= newest then
       newest, from = stat.mtime.sec, dir
     end
   end
   if not from then
-    return
+    return false
   end
-  -- Objects are copied, not referenced: the sibling may be removed any day.
   local copied = git.await(function(resume)
-    vim.system({ 'cp', '-R', from .. '/objects/.', self.dir .. '/objects' }, resume)
+    vim.system({ 'cp', '-R', from .. '/records/.', self.dir .. '/records' }, resume)
   end)
-  if copied.code == 0 and uv.fs_copyfile(from .. '/state.json', self.dir .. '/state.json') then
-    self:reload()
+  if copied.code ~= 0 or not uv.fs_copyfile(from .. '/state', self.dir .. '/state') then
+    return false
   end
+  self.records:unload()
+  self:reload()
+  self.state.foggy = {}
+  return self.state.born ~= nil
 end
 
----Awaits a tree of the worktree as it is right now, gitignore respected.
----@return string sha
-function Project:snapshot()
-  -- Read every time: the configuration can change between two syncs.
-  local env = vim.tbl_extend('force', self.env, git.disarm(self.root, self.pin))
-  local opts = { env = env }
-  if not uv.fs_stat(self.env.GIT_INDEX_FILE) and uv.fs_stat(self.real_index) then
-    -- Starting from the real index brings its stat cache along, so nothing
-    -- unchanged has to be read and hashed.
-    uv.fs_copyfile(self.real_index, self.env.GIT_INDEX_FILE)
-    if not git.try(self.root, { 'ls-files', '--error-unmatch', '--', '.' }, opts) then
-      uv.fs_unlink(self.env.GIT_INDEX_FILE)
-    end
-  end
-
-  ---@param flag string
-  ---@param paths string[]
-  local function update(flag, paths)
-    if #paths > 0 then
-      git.git(self.root, { 'update-index', flag, '--remove', '-z', '--stdin' }, {
-        env = env,
-        stdin = table.concat(paths, '\0') .. '\0',
-      })
-    end
-  end
-
-  -- Not `add -u`: that one, like anything built on a worktree diff, starts git
-  -- inside submodules under their own configuration. Listing and updating by
-  -- path never does, and submodules have no lines to miss.
-  git.try(self.root, { 'update-index', '-q', '--refresh' }, opts)
-  local touched = {}
-  for rel in git.git(self.root, { 'ls-files', '-m', '-d', '-z' }, opts):gmatch('[^%z]+') do
-    touched[rel] = true
-  end
-  for entry in git.git(self.root, { 'ls-files', '-u', '-z' }, opts):gmatch('[^%z]+') do
-    touched[entry:match('\t(.*)$')] = true
-  end
-
-  local present, gone = {}, {}
-  for rel in pairs(touched) do
-    local path = self.root .. '/' .. rel
-    local stat = uv.fs_lstat(path)
-    if not stat or stat.type == 'directory' then
-      gone[#gone + 1] = rel
-    elseif stat.type == 'link' or uv.fs_access(path, 'R') then
-      present[#present + 1] = rel
-    end
-  end
-  update('--force-remove', gone)
-
-  for rel in git.git(self.root, { 'ls-files', '-o', '-z', '--exclude-standard' }, opts):gmatch('[^%z]+') do
-    local path = self.root .. '/' .. rel
-    local stat = rel:sub(-1) ~= '/' and uv.fs_stat(path)
-    if stat and stat.size <= config.options.max_file_size and uv.fs_access(path, 'R') then
-      present[#present + 1] = rel
-    end
-  end
-  update('--add', present)
-  return vim.trim(git.git(self.root, { 'write-tree' }, opts))
-end
-
----Records text that went through this editor, for the next sync to weigh.
+---Records text saved in this editor, for the next sync to weigh.
 ---@param rel string
----@param kind 'read'|'write' a read shows foreign content, a write explains new content
----@param lines string[]
----@param prev? string[] the text the edit started from
----@param writing? boolean whether the edit was announced as new content, if not the same as now
-function Project:observe(rel, kind, lines, prev, writing)
+---@param text string fingerprints
+---@param from string fingerprints of the text the edit started from
+---@param tx? string the announcement it was written under
+function Project:observe(rel, text, from, tx)
   local queue = self.saves[rel] or {}
   self.saves[rel] = queue
-  if writing == nil then
-    writing = self.writing
-  end
-  local external = kind == 'read' or writing
   local last = queue[#queue]
-  if last and not last.external and not external then
-    last.lines = lines
+  if last and last.tx == tx then
+    last.text = text
   else
-    queue[#queue + 1] = { lines = lines, external = external, prev = not external and (prev or {}) or nil }
+    queue[#queue + 1] = { text = text, from = from, tx = tx }
   end
 end
 
 ---Whether a save is waiting to be told apart from foreign content.
 function Project:unsettled()
-  for _, queue in pairs(self.saves) do
-    for _, seen in ipairs(queue) do
-      if not seen.external then
-        return true
-      end
-    end
-  end
-  return false
+  return next(self.saves) ~= nil
 end
 
----Applies one changed file to the state. Every blob involved is in memory.
----@return boolean settled false when a save in the queue is newer than the snapshot
-function Project:apply(change)
-  local files, rel = self.state.files, change.path
-  local queue = self.saves[rel] or {}
+---@param text string
+---@return boolean
+local function whole(text)
+  return text:sub(1, 1) == worker.WHOLE
+end
 
+---Applies one changed file to what is remembered.
+---@param change FogChange
+---@param now integer
+---@return boolean settled false when a save in the queue is newer than what was read
+function Project:apply(change, now)
+  local rel, state = change.path, self.state
+  local record = self:record(rel)
   if change.status == 'D' then
-    files[rel] = files[rel] or { versions = { { sha = change.old, marks = {} } } }
-    files[rel].gone = true
-    return true
-  end
-
-  local entry = files[rel]
-  if change.status == 'R' or change.status == 'C' then
-    local origin = files[change.from] or { versions = { { sha = change.old, marks = {} } } }
-    entry = { versions = vim.list_extend(vim.deepcopy(entry and entry.versions or {}), vim.deepcopy(origin.versions)) }
-    if change.status == 'R' then
-      origin.gone = true
-      files[change.from] = origin
+    self.virtual[rel] = nil
+    if record and self.records:get(rel) then
+      record.gone = true
+      self:put(rel, record)
     end
-  end
-  entry = entry or { versions = change.status == 'M' and { { sha = change.old, marks = {} } } or {} }
-
-  local sha = change.new or entry.versions[#entry.versions].sha
-  local lines = self.blobs[sha]
-  if not lines then
-    files[rel] = nil
-    self.saves[rel] = nil
+    if state.rules[rel] then
+      self:set_rule(rel, nil)
+    end
     return true
   end
 
-  local versions = vim.tbl_map(function(v)
-    return { lines = self.blobs[v.sha] or nil, marks = v.marks }
-  end, entry.versions)
-  local settled = true
-  for _, seen in ipairs(queue) do
-    versions[#versions + 1] = { lines = seen.lines, marks = align.resolve(versions, seen.lines, seen) }
-    settled = seen.external or vim.deep_equal(seen.lines, lines)
+  local queue, text = self.saves[rel] or {}, change.text
+  local versions = record and vim.list_slice(record.versions) or {}
+  if change.from then
+    local origin = self:record(change.from)
+    versions = vim.list_extend(versions, origin and origin.versions or {})
+  end
+  if record and not record.gone and not change.from and #queue == 0 and versions[#versions].text == text then
+    if self.records:get(rel) and self:rule(rel).s == align.UNSEEN then
+      state.opened[rel] = true
+    end
+    return true
   end
 
-  local marks = align.resolve(versions, lines, { external = true })
+  local rule = self:rule(rel)
+  local new = { s = align.UNSEEN, n = (state.surveyed or rule.s == align.KNOWN) and now or state.born }
+  if change.status == 'O' and not record then
+    new = rule
+  elseif change.from and not self:record(change.from) then
+    -- Moved as it was, and nothing is remembered but what it counted as.
+    new = change.rule
+  end
+  local known = vim.list_slice(versions)
+  for _, save in ipairs(queue) do
+    local typed = save.tx and { s = align.UNSEEN, n = now, t = save.tx } or { s = align.KNOWN, w = now }
+    known[#known + 1] = {
+      text = save.text,
+      marks = align.resolve(known, save.text, new, { from = save.from, mark = typed }),
+    }
+  end
+  local last = queue[#queue]
+  local marks
+  if whole(text) and last then
+    marks = { last.tx and { s = align.UNSEEN, n = now, t = last.tx } or { s = align.KNOWN, w = now } }
+  else
+    marks = align.resolve(known, text, new)
+  end
 
   -- What this change adds to the fog, as opposed to what was in it already.
-  local before, fresh = entry.versions[#entry.versions], {}
-  local from = before and self.blobs[before.sha] and align.map(self.blobs[before.sha], lines) or {}
+  local before, fresh = versions[#versions], {}
+  local from = before and align.map(before.text, text) or {}
   for l, mark in pairs(marks) do
     local old = from[l] and before.marks[from[l]]
     fresh[l] = mark.s == align.UNSEEN and not (old and old.s == align.UNSEEN) and mark or nil
   end
   change.ranges = #align.hunks(fresh)
-  change.own = #queue > 0 and not queue[#queue].external and change.ranges == 0
+  change.own = last ~= nil and change.ranges == 0
 
-  entry.versions = vim.tbl_filter(function(v)
-    return v.sha ~= sha
-  end, entry.versions)
-  table.insert(entry.versions, { sha = sha, marks = marks })
-  while #entry.versions > MAX_VERSIONS do
-    table.remove(entry.versions, 1)
-  end
-  entry.gone = nil
-  files[rel] = entry
+  versions = vim.tbl_filter(function(v)
+    return v.text ~= text
+  end, versions)
+  versions[#versions + 1] = { text = text, marks = marks }
+  self:put(rel, { versions = vim.list_slice(versions, math.max(1, #versions - MAX_VERSIONS + 1)) })
 
-  -- A save that outran the snapshot stays queued: the next one contains it.
-  local last = queue[#queue]
+  -- A save that outran the reading stays queued: the next one contains it.
   self.saves[rel] = nil
-  if not settled and (last.retries or 0) < 3 then
+  if last and last.text ~= text and not whole(text) and (last.retries or 0) < 3 then
     last.retries = (last.retries or 0) + 1
     self.saves[rel] = { last }
     return false
@@ -399,144 +591,365 @@ function Project:apply(change)
   return true
 end
 
----Blobs `apply` will need for a change, given the state as it is now.
-function Project:needed(change, into)
-  for _, sha in ipairs({ change.old, change.new }) do
-    if not sha:match('^0+$') then
-      into[sha] = true
-    end
+---@class FogChange
+---@field status 'A'|'M'|'D'|'O' added, modified, deleted, or only saved here
+---@field path string
+---@field stamp? string
+---@field old? string stamp before the change
+---@field from? string the path it had before
+---@field text? string
+---@field rule? FogMark what it counted as before it was gone or moved
+---@field ranges? integer places new to discover
+---@field own? boolean nothing in it is foreign
+
+---Finds where new files were before, by identity or by what is in them.
+---@param gone FogChange[]
+---@return fun(change: FogChange)
+function Project:tracer(gone)
+  local by_stamp, rules, by_line = {}, {}, nil
+  for _, change in ipairs(gone) do
+    by_stamp[change.old], rules[change.path] = change.path, change.rule
   end
-  for _, rel in ipairs({ change.path, change.from }) do
-    for _, v in ipairs((self.state.files[rel] or { versions = {} }).versions) do
-      into[v.sha] = true
+  return function(change)
+    if change.status ~= 'A' or #gone == 0 then
+      return
     end
+    local moved = by_stamp[change.stamp]
+    if not moved and change.text and not whole(change.text) and #gone <= FRESH then
+      if not by_line then
+        by_line = {}
+        for _, candidate in ipairs(gone) do
+          local record = self:record(candidate.path)
+          for line in (record and record.versions[#record.versions].text or ''):gmatch('[^\n]+') do
+            -- A line found in several files says nothing about which one it was.
+            by_line[line] = (by_line[line] == nil or by_line[line] == candidate.path) and candidate.path or false
+          end
+        end
+      end
+      local votes, count = {}, 0
+      for line in change.text:gmatch('[^\n]+') do
+        count = count + 1
+        if by_line[line] then
+          votes[by_line[line]] = (votes[by_line[line]] or 0) + 1
+        end
+      end
+      for path, shared in pairs(votes) do
+        moved = shared * 2 >= count and (not moved or shared > votes[moved]) and path or moved
+      end
+    end
+    change.from, change.rule = moved, rules[moved]
   end
 end
 
----@param base? string a tree to measure the fog from, instead of the last snapshot
-function Project:run(base)
-  self:init()
-  local release = store.lock(self.dir .. '/lock')
-  local ok, err = xpcall(function()
+---Awaits reading what changed, and takes it in.
+---@param changes FogChange[]
+---@param now integer
+function Project:take(changes, now)
+  local read, bulk, gone, by_path = {}, {}, {}, {}
+  for _, change in ipairs(changes) do
+    by_path[change.path] = change
+    if change.status == 'D' then
+      gone[#gone + 1] = change
+      change.rule = self:rule(change.path)
+      self:apply(change, now)
+    elseif self.saves[change.path] or self:record(change.path) then
+      read[#read + 1] = change.path
+    else
+      bulk[#bulk + 1] = change
+    end
+  end
+  local trace = self:tracer(gone)
+  if #bulk <= FRESH then
+    for _, change in ipairs(bulk) do
+      read[#read + 1] = change.path
+    end
+    bulk = {}
+  end
+
+  -- Too many to read: it is enough to know where they are.
+  for _, change in ipairs(bulk) do
+    trace(change)
+    if change.from and self.records:get(change.from) then
+      self:put(change.path, { versions = vim.deepcopy(self:record(change.from).versions) })
+    elseif change.from then
+      self:set_rule(change.path, change.rule)
+    else
+      change.ranges = 1
+      local prefix, rule = change.fresh_dir or change.path, { s = align.UNSEEN, n = now }
+      if not vim.deep_equal(self.state.rules[prefix], rule) then
+        self:set_rule(prefix, rule)
+      end
+    end
+    self:list(change.path, change.stamp)
+  end
+  for _, change in ipairs(gone) do
+    self:list(change.path, nil)
+  end
+  -- Nothing may be left half done while the reading is awaited.
+  self:commit()
+  self.index:flush()
+
+  pool.read(self.root, read, config.options.max_file_size, function(chunk, asked)
     self:reload()
-    if not self.state.tree then
-      uv.fs_unlink(self.env.GIT_INDEX_FILE)
-      self:inherit()
-    end
-    if not self.state.tree and not base then
-      -- First contact: nobody has seen any of this yet.
-      base, self.first = self:empty_tree(), true
-    end
-    local tree = self:snapshot()
-    local from = base or self.state.tree
-    if base then
-      self.state.files = {}
-    end
-
-    local changes, changed = {}, {}
-    if from ~= tree then
-      local raw, failure = git.try(
-        self.root,
-        { 'diff-tree', '-r', '-M', '-z', '--raw', '--no-abbrev', from, tree },
-        { env = self.env }
-      )
-      if raw then
-        changes = vim.tbl_filter(function(change)
-          return change.file
-        end, git.parse_raw(raw))
-      elseif base then
-        error(failure, 0)
-      else
-        -- The previous snapshot leaned on an object the repository has since
-        -- pruned. There is nothing left to compare with.
-        git.report('the last snapshot of ' .. self.root .. ' is gone, starting over from what is there now')
-      end
-    end
-    for _, change in ipairs(changes) do
-      changed[change.path] = true
-    end
-    -- Another instance may already have taken in a save of ours as foreign.
-    for rel, queue in pairs(self.saves) do
-      if not changed[rel] then
-        if self:latest(rel) and not queue[#queue].external then
-          changes[#changes + 1] = { status = 'O', path = rel }
-        elseif queue[#queue].external then
-          self.saves[rel] = nil
-        end
-      end
-    end
-
-    for start = 1, #changes, CHUNK do
-      local chunk = vim.list_slice(changes, start, start + CHUNK - 1)
-      local fetched = {}
-      while true do
-        if not base then
-          self:reload()
-        end
-        local needed, complete = {}, true
-        for _, change in ipairs(chunk) do
-          self:needed(change, needed)
-        end
-        for sha in pairs(needed) do
-          complete = complete and (fetched[sha] or self.blobs[sha] ~= nil)
-        end
-        if complete then
-          break
-        end
-        self:fetch(needed)
-        fetched = needed
-      end
-      for _, change in ipairs(chunk) do
-        if not self:apply(change) then
+    for _, rel in ipairs(asked) do
+      local change, found = by_path[rel], chunk[rel]
+      if found then
+        change.stamp, change.text = found[1], found[2]
+        trace(change)
+        if not self:apply(change, now) then
           self.again = true
         end
+      else
+        -- There, but not for us to read.
+        self.saves[rel] = nil
+        if not self:record(rel) and self:rule(rel).s == align.KNOWN then
+          change.ranges = 1
+          self:set_rule(rel, { s = align.UNSEEN, n = now })
+        end
       end
-      if not base then
-        self:save()
-      end
-      self:forget()
+      self:list(rel, change.stamp)
     end
-    if not base then
-      self:reload()
-    end
-    if self.state.tree ~= tree or base then
-      self.state.tree = tree
-      self:save()
-    end
-    self.ready = true
-    for rel in pairs(self.open) do
-      self:load(rel)
-    end
-    return changes
-  end, debug.traceback)
-  release()
-  if not ok then
-    error(err, 0)
-  end
-  return err
+    self:commit()
+    self.index:flush()
+  end)
 end
 
----Drops the text of files nobody is looking at.
-function Project:forget()
-  local keep = {}
+---Writes down what a round of changes amounts to, if anything.
+---@param changes FogChange[]
+---@param now integer
+function Project:settle(changes, now)
+  local files, ranges = 0, 0
+  for _, change in ipairs(changes) do
+    files = files + ((change.ranges or 0) > 0 and 1 or 0)
+    ranges = ranges + (change.ranges or 0)
+  end
+  self.index:flush()
+  if files > 0 then
+    self:commit('found', now, { c = files, l = ranges })
+  elseif next(self.dirty) or next(self.ruled) then
+    self:commit('edit', now)
+  end
+end
+
+---Changes to the files somebody is looking at, found without a listing.
+---@return FogChange[]
+function Project:glance()
+  local out, paths = {}, {}
   for rel in pairs(self.open) do
-    for _, v in ipairs((self.state.files[rel] or { versions = {} }).versions) do
-      keep[v.sha] = self.blobs[v.sha]
+    paths[rel] = true
+  end
+  for rel in pairs(self.saves) do
+    paths[rel] = true
+  end
+  for rel in vim.spairs(paths) do
+    local stat, old = uv.fs_lstat(self.root .. '/' .. rel), self:listed(rel)
+    if not stat or stat.type ~= 'file' then
+      self.saves[rel] = nil
+      if old then
+        out[#out + 1] = { status = 'D', path = rel, old = old }
+      end
+    else
+      local stamp = worker.stamp(stat)
+      if not old and (self.state.surveyed or self.saves[rel]) then
+        out[#out + 1] = { status = 'A', path = rel, stamp = stamp }
+      elseif old and old ~= stamp then
+        out[#out + 1] = { status = 'M', path = rel, stamp = stamp, old = old }
+      elseif self.saves[rel] then
+        -- Another instance may already have taken in a save of ours as foreign.
+        out[#out + 1] = { status = 'O', path = rel, stamp = stamp }
+      end
     end
   end
-  self.blobs = keep
+  return out
 end
 
----Compares the worktree with the last snapshot. Calls made while one is
+---@param listing table<string, string>
+---@return FogChange[]
+function Project:compare(listing)
+  local out, known = {}, {}
+  ---The listing is a moment old, a save may have come in since.
+  local function add(change)
+    local stat = uv.fs_lstat(self.root .. '/' .. change.path)
+    local stamp = stat and stat.type == 'file' and worker.stamp(stat) or nil
+    if stamp ~= change.old then
+      change.stamp = stamp
+      change.status = not stamp and 'D' or change.old and 'M' or 'A'
+      out[#out + 1] = change
+    end
+  end
+  for dir, entries in pairs(listing) do
+    local old = self.index:get(dir)
+    if old ~= entries then
+      local before, after = parse(old), parse(entries)
+      local fresh_dir
+      if not old then
+        -- The topmost directory that is new speaks for all below it.
+        local at = dir
+        while at ~= '' and not self.index:get(at) do
+          fresh_dir, at = at, at:match('^(.*/)[^/]+/$') or ''
+        end
+        if fresh_dir and known[fresh_dir] == nil then
+          known[fresh_dir] = self:has_below(fresh_dir)
+        end
+        fresh_dir = not known[fresh_dir or ''] and fresh_dir or nil
+      end
+      for name, stamp in pairs(after) do
+        if before[name] ~= stamp then
+          add({ path = dir .. name, old = before[name], fresh_dir = fresh_dir })
+        end
+      end
+      for name, stamp in pairs(before) do
+        if not after[name] then
+          add({ path = dir .. name, old = stamp })
+        end
+      end
+    end
+  end
+  for dir, entries in self.index:each() do
+    if not listing[dir] then
+      for name, stamp in pairs(parse(entries)) do
+        add({ path = dir .. name, old = stamp })
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    return a.path < b.path
+  end)
+  return out
+end
+
+---Whether the last listing has anything below a directory without files of its own.
+---@param dir string
+---@return boolean
+function Project:has_below(dir)
+  for other in self.index:each() do
+    if vim.startswith(other, dir) then
+      return true
+    end
+  end
+  return false
+end
+
+---@param scan boolean whether to look at everything, not only at what is open
+---@return FogChange[]
+function Project:run(scan)
+  self:init()
+  local all = {}
+
+  ---Runs `fn` while no other instance changes anything.
+  local function exclusive(fn)
+    local release = store.lock(self.dir .. '/lock')
+    local ok, err = xpcall(function()
+      self:reload()
+      if not self.state.born then
+        local inherited = self:inherit()
+        self.state.born = self.state.born or os.time()
+        -- Everything in it is new, but what the sibling knows is recognised.
+        self.state.surveyed = inherited or nil
+        self.state.rules[''] = self.state.rules[''] or { s = align.UNSEEN, n = self.state.born }
+        self.ruled[''] = true
+        if self.state.baked == nil then
+          self.state.baked = true
+        end
+        self:commit()
+      end
+      fn(os.time())
+    end, debug.traceback)
+    release()
+    if not ok then
+      error(err, 0)
+    end
+  end
+
+  exclusive(function(now)
+    local changes = self:glance()
+    if #changes > 0 then
+      self:take(changes, now)
+      if self.state.surveyed then
+        self:settle(changes, now)
+      end
+      vim.list_extend(all, changes)
+    end
+  end)
+  self:load_open()
+
+  if scan or not self.state.surveyed then
+    if #all > 0 then
+      self:notify(vim.tbl_map(function(change)
+        return change.path
+      end, all))
+    end
+    local started, listing = uv.hrtime(), {}
+    pool.walk(self.root, self.flat, function(dir, entries)
+      if entries ~= '' or dir == '' then
+        listing[dir] = entries ~= '' and entries or nil
+      end
+    end)
+    self.scanned, self.scan_cost = uv.now(), (uv.hrtime() - started) / 1e6
+    exclusive(function(now)
+      if not self.state.surveyed then
+        for dir, entries in pairs(listing) do
+          self.index:set(dir, entries)
+        end
+        self.state.surveyed, self.first, self.counted = true, true, nil
+        self.index:flush()
+        self:commit('visit', self.state.born, { c = self:unopened().count })
+        return
+      end
+      local changes = self:compare(listing)
+      if #changes > 0 then
+        self:take(changes, now)
+        self:settle(changes, now)
+        vim.list_extend(all, changes)
+      end
+    end)
+    self:load_open()
+  end
+  self.ready = true
+  return all
+end
+
+---Awaits a record to show for an open file nothing is remembered about.
+---@param rel string
+function Project:load(rel)
+  self:init()
+  if self:record(rel) then
+    return
+  end
+  pool.read(self.root, { rel }, config.options.max_file_size, function(chunk)
+    local found, listed = chunk[rel], self:listed(rel)
+    -- Content newer than the listing is for the next sync to judge.
+    if found and not self:record(rel) and (found[1] == listed or not self.state.surveyed) then
+      local marks, rule = {}, self:rule(rel)
+      for l = 1, align.count(found[2]) do
+        marks[l] = rule
+      end
+      self.virtual[rel] = { versions = { { text = found[2], marks = marks } } }
+    end
+  end)
+end
+
+function Project:load_open()
+  for rel in pairs(self.virtual) do
+    self.virtual[rel] = self.open[rel] and self.virtual[rel] or nil
+  end
+  for rel in pairs(vim.deepcopy(self.open)) do
+    self:load(rel)
+  end
+end
+
+---Compares the directory with the last listing. Calls made while one is
 ---running collapse into a single follow-up.
----@param opts? { base?: string, done?: fun(ok: boolean, changes: table[]) }
+---`scan = false` only looks at open files.
+---@param opts? { scan?: boolean, done?: fun(ok: boolean, changes: FogChange[]) }
 function Project:sync(opts)
   opts = opts or {}
+  local scan = opts.scan ~= false
   if self.busy then
     self.again = true
     local queued = self.queued or {}
     self.queued = {
-      base = opts.base or queued.base,
+      scan = scan or queued.scan or false,
       done = opts.done and queued.done and function(...)
         queued.done(...)
         opts.done(...)
@@ -547,7 +960,7 @@ function Project:sync(opts)
   self.busy, self.again = true, false
   local changes
   git.spawn(function()
-    changes = self:run(opts.base)
+    changes = self:run(scan)
   end, function(ok, err)
     self.busy = false
     if not ok then
@@ -561,14 +974,114 @@ function Project:sync(opts)
         return change.path
       end, changes))
       self:blame()
+      self:bake()
     end
     if opts.done then
       opts.done(ok, changes or {})
     end
     if self.again and (ok or self.queued) then
-      local queued = self.queued
+      local queued = self.queued or { scan = false }
       self.queued = nil
       self:sync(queued)
+    end
+  end)
+end
+
+---Remembers the lines of files that were acknowledged without being opened, in
+---the background. Until then a change to one of them makes all of it new.
+function Project:bake()
+  if self.baking or self.state.baked or not self.state.surveyed then
+    return
+  end
+  self.baking, self.bake_again = true, false
+  git.spawn(function()
+    local tracked = self:tracked()
+    self:reload()
+    local limit, rules = config.options.max_file_size, self.state.rules
+    local last = uv.hrtime()
+    ---Gives the editor a turn. There can be hundreds of thousands of files.
+    local function breathe()
+      if uv.hrtime() - last > BREATH then
+        git.await(function(resume)
+          vim.defer_fn(resume, 1)
+        end)
+        last = uv.hrtime()
+      end
+    end
+    local dirs = {}
+    for dir, entries in self.index:each() do
+      dirs[#dirs + 1] = { dir, entries }
+    end
+    -- What somebody wrote before what a tool put there, and shallow before deep.
+    local groups, deepest = {}, 0
+    for _, entry in ipairs(dirs) do
+      local dir, rule = entry[1], self:rule(entry[1])
+      local depth = select(2, dir:gsub('/', ''))
+      deepest = math.max(deepest, depth)
+      for name, stamp in entry[2]:gmatch('([^%z]+)%z([^%z]+)%z') do
+        local rel = dir .. name
+        if (rules[rel] or rule).s == align.KNOWN then
+          local group = (tracked and not tracked[rel] and 1000 or 0) + math.min(depth, 999)
+          groups[group] = groups[group] or {}
+          table.insert(groups[group], { rel, math.min(limit, tonumber(stamp:match('^%x+'), 16)) })
+        end
+      end
+      breathe()
+    end
+    local budget, by_shard = BAKE_BYTES, {}
+    for group = 0, 1000 + deepest do
+      for _, file in ipairs(groups[group] or {}) do
+        budget = budget - file[2]
+        if budget < 0 then
+          break
+        end
+        if not self.records:get(file[1]) then
+          local at = self.records:index(file[1])
+          by_shard[at] = by_shard[at] or {}
+          table.insert(by_shard[at], file[1])
+        end
+        breathe()
+      end
+    end
+    -- Files stored together are read together, so each store is written once.
+    local paths = {}
+    for _, shard in vim.spairs(by_shard) do
+      vim.list_extend(paths, shard)
+    end
+
+    local waiting, count = {}, 0
+    local function flush()
+      self:reload()
+      for rel, found in pairs(waiting) do
+        local rule = self:rule(rel)
+        if rule.s == align.KNOWN and not self.records:get(rel) and self:listed(rel) == found[1] then
+          -- What `put` would come to, without going through every line.
+          local run = align.encode({ rule })[1]
+          run[2] = align.count(found[2])
+          self.records:set(rel, { v = { { found[2], { run } } } })
+        end
+      end
+      waiting, count = {}, 0
+      self.records:flush()
+    end
+    pool.read(self.root, paths, limit, function(chunk)
+      waiting, count = vim.tbl_extend('force', waiting, chunk), count + vim.tbl_count(chunk)
+      if count >= BAKE_FLUSH then
+        flush()
+      end
+    end)
+    flush()
+    -- Acknowledged more in the meantime: those files still have to follow.
+    self.state.baked = not self.bake_again
+    self:commit()
+    self.records:unload()
+    self.index:unload()
+  end, function(ok, err)
+    self.baking = false
+    if not ok then
+      git.report(err)
+    elseif self.bake_again then
+      self:bake()
     end
   end)
 end
@@ -578,6 +1091,9 @@ end
 ---@param hunks { first: integer, last: integer }[]
 ---@return table<integer, FogCommit|false> lines see `git.parse_blame`
 function Project:blame_lines(rel, hunks)
+  if not self.git then
+    return {}
+  end
   local args = { 'blame', '--porcelain', '--no-textconv' }
   if #hunks <= 50 then
     for _, h in ipairs(hunks) do
@@ -585,12 +1101,7 @@ function Project:blame_lines(rel, hunks)
     end
   end
   -- Fails for a file git has never committed, which makes it ours.
-  local raw = git.try(
-    self.root,
-    vim.list_extend(args, { '--', rel }),
-    { env = vim.tbl_extend('force', self.pin, git.disarm(self.root, self.pin)) }
-  )
-  return git.parse_blame(raw or '')
+  return git.parse_blame(git.try(self.root, vim.list_extend(args, { '--', rel }), { env = self:git_env() }) or '')
 end
 
 ---Looks up who wrote the lines that have no author yet. Files on screen go
@@ -600,18 +1111,29 @@ function Project:blame()
     return
   end
   local queue, background = {}, 0
-  for rel in vim.spairs(self.state.files) do
-    local version = self:latest(rel)
-    local pending = version and vim.tbl_filter(function(h)
-      return h.a == nil
-    end, align.hunks(version.marks))
-    if pending and #pending > 0 and not self.blaming[rel] then
-      if self.open[rel] then
-        table.insert(queue, 1, { rel = rel, sha = version.sha, hunks = pending })
-      elseif background < BLAME_BACKGROUND then
-        background = background + 1
-        queue[#queue + 1] = { rel = rel, sha = version.sha, hunks = pending }
-      end
+  local function add(rel, first)
+    local version = not self.blaming[rel] and self:latest(rel)
+    local pending = version
+        and not whole(version.text)
+        and vim.tbl_filter(function(h)
+          return h.a == nil
+        end, align.hunks(version.marks))
+      or {}
+    if #pending > 0 then
+      table.insert(queue, first and 1 or #queue + 1, { rel = rel, text = version.text, hunks = pending })
+      self.blaming[rel] = true
+    end
+    return #pending > 0
+  end
+  for rel in pairs(self.open) do
+    add(rel, true)
+  end
+  for rel, hunks in vim.spairs(self.state.foggy) do
+    local pending = vim.iter(hunks):any(function(h)
+      return h[4] == 0
+    end)
+    if pending and background < BLAME_BACKGROUND and add(rel) then
+      background = background + 1
     end
   end
 
@@ -620,14 +1142,20 @@ function Project:blame()
     self:reload()
     local changed = {}
     for rel, result in pairs(results) do
-      local version = self:latest(rel)
-      if version and version.sha == result.sha then
+      local record, version = self:record(rel), self:latest(rel)
+      if version and version.text == result.text then
+        local named = {}
         for l, mark in pairs(version.marks) do
-          if mark.a == nil then
+          if mark.a == nil and mark.s ~= align.KNOWN then
             local by = result.lines[l]
-            version.marks[l] =
-              { s = mark.s, a = by and by.email and authors.key(by.email, by.name, self.own) or authors.LOCAL }
+            local key = by and by.email and authors.key(by.email, by.name, self.own) or authors.LOCAL
+            named[mark] = named[mark] or {}
+            named[mark][key] = named[mark][key] or align.with(mark, { a = key })
+            version.marks[l] = named[mark][key]
           end
+        end
+        if not self.virtual[rel] then
+          self:put(rel, record)
         end
         changed[#changed + 1] = rel
       end
@@ -635,26 +1163,23 @@ function Project:blame()
     end
     results = {}
     if #changed > 0 then
-      self:save()
+      self:commit(next(self.dirty) and 'blame' or nil)
       self:notify(changed)
     end
   end
 
-  local function worker()
+  local function work()
     while #queue > 0 do
       local job = table.remove(queue, 1)
-      results[job.rel] = { sha = job.sha, lines = self:blame_lines(job.rel, job.hunks) }
+      results[job.rel] = { text = job.text, lines = self:blame_lines(job.rel, job.hunks) }
       if vim.tbl_count(results) >= 25 then
         settle()
       end
     end
   end
-  for _, job in ipairs(queue) do
-    self.blaming[job.rel] = true
-  end
   for _ = 1, math.min(BLAME_JOBS, #queue) do
     running = running + 1
-    git.spawn(worker, function(ok, err)
+    git.spawn(work, function(ok, err)
       running = running - 1
       if not ok then
         self.blaming = {}
@@ -666,44 +1191,65 @@ function Project:blame()
   end
 end
 
+---Whether a file counts as a single place: binary, empty or very large.
+---@param rel string
+---@return boolean
+function Project:is_whole(rel)
+  local version = self:latest(rel)
+  return version ~= nil and whole(version.text)
+end
+
 ---Marks for text that may have drifted from what is on disk.
 ---@param rel string
----@param lines string[]
----@return table<integer, table>
-function Project:marks(rel, lines)
-  local version = self:latest(rel)
-  if not version or next(version.marks) == nil or not self.blobs[version.sha] then
-    return {}
+---@param text string fingerprints
+---@return table<integer, FogMark> marks known lines included, as far as there is something to tell
+function Project:marks(rel, text)
+  local version, marks = self:latest(rel), {}
+  if not version then
+    return marks
+  elseif whole(version.text) then
+    for l = 1, version.marks[1] and align.count(text) or 0 do
+      marks[l] = version.marks[1]
+    end
+    return marks
   end
-  return align.resolve({ { lines = self.blobs[version.sha], marks = version.marks } }, lines, { external = false })
+  return version.text == text and version.marks or align.resolve({ version }, text)
 end
 
 ---Moves lines forward: discovered, or acknowledged and out of the fog.
 ---Applies to every remembered version, so it holds across branches.
 ---@param rel string
----@param lines string[] text the rows refer to
+---@param text string fingerprints the rows refer to
 ---@param rows table<integer, boolean>
----@param state 2|nil nil acknowledges
+---@param state integer `align.SEEN` or `align.KNOWN`
 ---@return boolean changed
-function Project:advance(rel, lines, rows, state)
+function Project:advance(rel, text, rows, state)
   self:reload()
-  local changed = false
-  for _, version in ipairs((self.state.files[rel] or { versions = {} }).versions) do
-    if next(version.marks) and self.blobs[version.sha] then
-      for l, from in pairs(align.map(self.blobs[version.sha], lines)) do
-        local mark = rows[l] and version.marks[from]
-        if mark and (state == nil or mark.s < state) then
-          version.marks[from] = state and { s = state, a = mark.a } or nil
-          changed = true
-        end
+  local record, now = self:record(rel), os.time()
+  local lines, moved = 0, {}
+  for i, version in ipairs(record and record.versions or {}) do
+    local map = {}
+    if whole(version.text) then
+      map[next(rows) or 0] = 1
+    elseif next(version.marks) then
+      map = align.map(version.text, text)
+    end
+    for l, from in pairs(map) do
+      local mark = rows[l] and version.marks[from]
+      if mark and mark.s ~= align.KNOWN and mark.s ~= state then
+        moved[mark] = moved[mark]
+          or align.with(mark, state == align.SEEN and { s = state, d = now } or { s = state, k = now })
+        version.marks[from] = moved[mark]
+        lines = lines + (i == #record.versions and 1 or 0)
       end
     end
   end
-  if changed then
-    self:save()
+  if next(moved) then
+    self:put(rel, record)
+    self:commit(state == align.SEEN and 'seen' or 'ack', now, { c = 1, l = lines })
     self:notify({ rel })
   end
-  return changed
+  return next(moved) ~= nil
 end
 
 ---Acknowledges one hunk as it is on disk.
@@ -717,59 +1263,194 @@ function Project:acknowledge_lines(rel, hunk, unseen)
   if hunk.s == align.UNSEEN and not unseen then
     return 0, size
   end
-  git.spawn(function()
-    self:load(rel)
-    local version, rows = self:latest(rel), {}
-    for l = hunk.first, hunk.last do
-      rows[l] = true
-    end
-    if version and self.blobs[version.sha] then
-      self:advance(rel, self.blobs[version.sha], rows, nil)
-    end
-  end)
+  local version, rows = self:latest(rel), {}
+  for l = hunk.first, hunk.last do
+    rows[l] = true
+  end
+  if version then
+    self:advance(rel, version.text, rows, align.KNOWN)
+  end
   return size, 0
 end
 
----Acknowledges whole files.
+---Acknowledges whole files. The files it counts are those nobody opened.
 ---@param under string|nil a file, a directory, or nil for the project
 ---@param unseen boolean also what was never on screen
----@return integer acknowledged lines
----@return integer left lines kept because nobody has seen them
+---@return { lines: integer, files: integer, left_lines: integer, left_files: integer }
 function Project:acknowledge(under, unseen)
   self:reload()
-  local done, left, changed = 0, 0, {}
-  for rel, entry in pairs(self.state.files) do
-    if not under or rel == under or vim.startswith(rel, under .. '/') then
-      local latest = self:latest(rel)
-      for _, version in ipairs(entry.versions) do
-        for l, mark in pairs(version.marks) do
-          if unseen or mark.s == align.SEEN then
-            version.marks[l] = nil
-            done = done + (version == latest and 1 or 0)
-          elseif version == latest then
-            left = left + 1
-          end
+  local out, now = { lines = 0, files = 0, left_lines = 0, left_files = 0 }, os.time()
+  local function covers(rel)
+    return not under or rel == under or vim.startswith(rel, under .. '/')
+  end
+  local touched = {}
+  for rel in pairs(self.state.foggy) do
+    touched[rel] = covers(rel) or nil
+  end
+  for rel in pairs(touched) do
+    local record, moved = self:record(rel), {}
+    for i, version in ipairs(record and record.versions or {}) do
+      for l, mark in pairs(version.marks) do
+        local latest = i == #record.versions and 1 or 0
+        if mark.s == align.SEEN or unseen and mark.s == align.UNSEEN then
+          moved[mark] = moved[mark] or align.with(mark, { s = align.KNOWN, k = now })
+          version.marks[l] = moved[mark]
+          out.lines = out.lines + latest
+        elseif mark.s == align.UNSEEN then
+          out.left_lines = out.left_lines + latest
         end
       end
+    end
+    if next(moved) then
+      self:put(rel, record)
+    else
+      touched[rel] = nil
+    end
+  end
+
+  local unopened = 0
+  for dir, files in pairs(self:unopened().dirs) do
+    if not under or vim.startswith(dir, under .. '/') then
+      unopened = unopened + files
+    end
+  end
+  local listed = under and self:listed(under)
+  if listed and self:rule(under).s == align.UNSEEN and not self.state.opened[under] then
+    unopened = 1
+  end
+  if unseen and (unopened > 0 or not under and out.lines > 0) then
+    local prefix = under and under .. (listed and '' or '/') or ''
+    self:set_rule(prefix, { s = align.KNOWN, n = self:rule(prefix).n, k = now })
+    -- What is on screen of them goes by the new rule.
+    for rel, record in pairs(self.virtual) do
+      for l in pairs(covers(rel) and record.versions[1].marks or {}) do
+        record.versions[1].marks[l] = self:rule(rel)
+      end
+    end
+    self.state.baked, self.bake_again = false, true
+    out.files = unopened
+  else
+    out.left_files = unopened
+  end
+
+  if out.lines + out.files > 0 then
+    self:commit('ack', now, { c = vim.tbl_count(touched) + out.files, l = out.lines })
+    self:notify(vim.list_extend(vim.tbl_keys(touched), vim.tbl_keys(self.open)))
+    self:bake()
+  end
+  return out
+end
+
+---Takes back an announcement: what was written under it is known after all.
+---@param tx string
+---@return integer lines
+function Project:rollback(tx)
+  self:reload()
+  local lines, changed, now = 0, {}, os.time()
+  for _, queue in pairs(self.saves) do
+    for _, save in ipairs(queue) do
+      save.tx = save.tx ~= tx and save.tx or nil
+    end
+  end
+  for rel in pairs(vim.deepcopy(self.state.foggy)) do
+    local record, moved = self:record(rel), {}
+    for i, version in ipairs(record and record.versions or {}) do
+      for l, mark in pairs(version.marks) do
+        if mark.t == tx and mark.s ~= align.KNOWN then
+          moved[mark] = moved[mark] or { s = align.KNOWN, w = mark.n }
+          version.marks[l] = moved[mark]
+          lines = lines + (i == #record.versions and 1 or 0)
+        end
+      end
+    end
+    if next(moved) then
+      self:put(rel, record)
       changed[#changed + 1] = rel
     end
   end
-  if done > 0 then
-    self:save()
+  if #changed > 0 then
+    self:commit('rollback', now, { c = #changed, l = lines })
     self:notify(changed)
   end
-  return done, left
+  return lines
 end
 
----Everything still foggy, by path.
+---Awaits starting over: everything is undiscovered, or what changed since a
+---revision is and the rest is known.
+---@param rev string|nil nil for everything
+function Project:cover(rev)
+  self:init()
+  local changed = {}
+  if rev then
+    local env = self:git_env()
+    local blobs = {}
+    for sha, path in git.git(self.root, { 'ls-tree', '-r', '-z', rev }, { env = env }):gmatch('blob (%x+)\t([^%z]+)') do
+      blobs[path] = sha
+    end
+    local raw = git.try(
+      self.root,
+      { 'diff-tree', '-r', '-M', '-z', '--raw', '--no-abbrev', rev, 'HEAD' },
+      { env = env }
+    )
+    for _, change in ipairs(git.parse_raw(raw or '')) do
+      changed[change.path] = blobs[change.from] or false
+    end
+    for rel in
+      git.git(self.root, { 'ls-files', '-z', '-m', '-o', '--exclude-standard' }, { env = env }):gmatch('[^%z]+')
+    do
+      changed[rel] = changed[rel] or blobs[rel] or false
+    end
+  end
+
+  local shas = {}
+  for _, sha in pairs(changed) do
+    if sha then
+      shas[sha] = true
+    end
+  end
+  local old = rev and git.blobs(self.root, self.git, vim.tbl_keys(shas), config.options.max_file_size) or {}
+  local new = {}
+  pool.read(self.root, vim.tbl_keys(changed), config.options.max_file_size, function(chunk)
+    new = vim.tbl_extend('force', new, chunk)
+  end)
+
+  self:reload()
+  local now = os.time()
+  for rel in pairs(self.state.foggy) do
+    self.dirty[rel] = true
+  end
+  self.records:clear()
+  self.virtual, self.state.opened, self.state.foggy = {}, {}, {}
+  self:set_rule('', rev and { s = align.KNOWN } or { s = align.UNSEEN, n = now })
+  self.state.baked, self.bake_again = not rev, rev ~= nil
+  local files, ranges = 0, 0
+  for rel, found in pairs(new) do
+    local lines = changed[rel] and old[changed[rel]]
+    local before = lines and #lines > 0 and { { text = pool.fingerprint(lines), marks = {} } } or {}
+    local marks = align.resolve(before, found[2], { s = align.UNSEEN, n = now })
+    self:put(rel, { versions = { { text = found[2], marks = marks } } })
+    local hunks = #align.hunks(marks)
+    files, ranges = files + (hunks > 0 and 1 or 0), ranges + hunks
+  end
+  self:commit('cover', now, { c = rev and files or self:unopened().count, l = ranges })
+  self:load_open()
+  self:blame()
+  self:bake()
+  self:notify(vim.tbl_keys(self.open))
+end
+
+---Everything still foggy in files somebody opened or that came in since the
+---first visit, by path.
 ---@return { path: string, hunks: FogHunk[] }[]
 function Project:fog()
   local out = {}
-  for rel in vim.spairs(self.state.files) do
-    local version = self:latest(rel)
-    if version and next(version.marks) then
-      out[#out + 1] = { path = rel, hunks = align.hunks(version.marks) }
-    end
+  for rel, hunks in vim.spairs(self.state.foggy) do
+    out[#out + 1] = {
+      path = rel,
+      hunks = vim.tbl_map(function(h)
+        return { first = h[1], last = h[2], s = h[3], a = h[4] ~= 0 and h[4] or nil }
+      end, hunks),
+    }
   end
   return out
 end

@@ -1,4 +1,4 @@
----Small JSON files shared by every Neovim instance on the machine.
+---Small files shared by every Neovim instance on the machine.
 local M = {}
 
 local uv = vim.uv
@@ -13,16 +13,17 @@ function M.stamp(path)
 end
 
 ---@param path string
+---@param codec? table `vim.json` unless given
 ---@return table|nil value
 ---@return string|nil error set when the file exists but cannot be used
-function M.read(path)
+function M.read(path, codec)
   local file = io.open(path, 'rb')
   if not file then
     return nil
   end
   local text = file:read('*a')
   file:close()
-  local ok, value = pcall(vim.json.decode, text)
+  local ok, value = pcall((codec or vim.json).decode, text)
   if ok and type(value) == 'table' then
     return value
   end
@@ -33,13 +34,23 @@ end
 
 ---@param path string
 ---@param value table
-function M.write(path, value)
+---@param codec? table `vim.json` unless given
+function M.write(path, value, codec)
   local tmp = ('%s.%d.tmp'):format(path, uv.os_getpid())
   local file = assert(io.open(tmp, 'wb'))
   assert(uv.fs_chmod(tmp, 384))
-  assert(file:write(vim.json.encode(value)))
+  assert(file:write((codec or vim.json).encode(value)))
   assert(file:close())
   assert(uv.fs_rename(tmp, path))
+end
+
+---@param path string
+---@param line string
+function M.append(path, line)
+  local fd = assert(uv.fs_open(path, 'a', 384))
+  local ok, err = uv.fs_write(fd, line .. '\n')
+  uv.fs_close(fd)
+  assert(ok, err)
 end
 
 local STALE = 30

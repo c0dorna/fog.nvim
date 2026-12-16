@@ -2,8 +2,8 @@
 local M = {}
 
 local config = require('fog-of-war.config')
+local color = require('fog-of-war.color')
 local store = require('fog-of-war.store')
-local color = require('iris.color')
 
 ---Content by the user of this editor, or not committed by anybody yet.
 M.LOCAL = 'local'
@@ -62,7 +62,7 @@ local function pick_slot(email)
   for _, author in pairs(registry) do
     taken[author.slot] = true
   end
-  local own = color.rgb_to_hsl(color.hex_to_rgb(config.options.color)).h
+  local own = color.hue(config.options.color)
   local first = hash(email) % SLOTS
   for step = 0, SLOTS - 1 do
     local slot = (first + step * STRIDE) % SLOTS
@@ -115,7 +115,7 @@ function M.color(key)
   reload()
   local slot = registry[key] and registry[key].slot or hash(key) % SLOTS
   local tone = TONES[vim.o.background == 'light' and 'light' or 'dark'][math.floor(slot / HUES) + 1]
-  return color.rgb_to_hex(color.hsl_to_rgb({ h = slot_hue(slot), s = tone.s, l = tone.l }))
+  return color.hsl(slot_hue(slot), tone.s, tone.l)
 end
 
 ---@param key string|nil

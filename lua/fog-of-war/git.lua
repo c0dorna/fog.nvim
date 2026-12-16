@@ -1,5 +1,5 @@
----Git plumbing over a private index and object directory. Every call reads the
----real repository; none of them writes to it.
+---Git plumbing, and awaiting in general. Every call reads the repository, none
+---of them writes to it.
 local M = {}
 
 ---@param start fun(resume: fun(...))
@@ -33,17 +33,12 @@ function M.report(err)
   end)
 end
 
--- Hooks and monitors belong to the real repository; a private snapshot must
--- not set any of them off. `disarm` deals with those that have a name.
+-- Looking at a repository must not set off its hooks and monitors. `disarm` deals with those that have a name.
 local PREFIX = { 'git' }
 for _, setting in ipairs({
   'core.hooksPath=/dev/null',
   'core.fsmonitor=false',
-  'core.splitIndex=false',
-  'core.safecrlf=false',
   'core.quotePath=false',
-  'index.sparse=false',
-  'advice.addEmbeddedRepo=false',
 }) do
   vim.list_extend(PREFIX, { '-c', setting })
 end

@@ -19,10 +19,13 @@ A line is in one of three states:
   Discovered    It was on screen for a moment. Only the sign is left.
   Known         Part of the code. Nothing is drawn.
 
-What is saved from this editor is known. Anything else in a git worktree is
-undiscovered: all of it on the first visit, and from then on whatever changes,
-whether or not Neovim was running at the time. `:Fog! ack all` takes a project
-you already know as known.
+What is saved from this editor is known. Anything else is undiscovered: all of
+it on the first visit, and from then on whatever changes, whether or not Neovim
+was running at the time. `:Fog! ack all` takes a project you already know as
+known.
+
+Every file counts, those git ignores included. Git is only asked for authors
+and commits. Binary, empty and very large files count as a single place.
 
 ==============================================================================
 2. COMMANDS                                                              *:Fog*
@@ -30,15 +33,16 @@ you already know as known.
 :Fog                      Toggle the |fog-of-war-minimap|.
 
 :Fog next                 Go to the next or previous place to explore, across
-:Fog prev                 files. Undiscovered places first, then discovered.
+:Fog prev                 files. Undiscovered places first, then files nobody
+                          ever opened, then discovered places.
 
                                                                   *:Fog-status*
 :[range]Fog status        Explain the line under the cursor, or the lines in
-                          [range]: their state, who wrote them and in which
-                          commit, the block they belong to, how much is left
-                          and what to do next. Says why when a file cannot
-                          have any fog. Run it again to move into the window,
-                          `q` closes it.
+                          [range]: their state, when they were found,
+                          discovered and acknowledged, who wrote them and in
+                          which commit, the block they belong to, how much is
+                          left and what to do next. Run it again to move into
+                          the window, `q` closes it.
 
 :[range]Fog[!] ack [scope]                                           *:Fog-ack*
                           Acknowledge lines. With [range], those lines.
@@ -46,25 +50,36 @@ you already know as known.
                             hunk   the block under the cursor (default)
                             file   what was discovered in this file
                             all    what was discovered in the project
-                          [!] includes undiscovered lines in file and all.
+                          [!] includes undiscovered lines in file and all,
+                          and files nobody opened.
 
-:Fog write [on|off]                                                *:Fog-write*
-                          Announce that what you type from now on is new to
-                          discover, until `off`. Text typed before or after
-                          is not affected, saved or not. Nothing is discovered
-                          by being on screen while this is on. Toggles without
-                          an argument.
+:Fog timeline                                                   *:Fog-timeline*
+                          Browse the history of the map. Everything between
+                          two acknowledgements is a batch, each time new code
+                          appears is a step of it. See |fog-of-war-minimap|.
+
+:Fog begin                                                         *:Fog-begin*
+                          Announce that what you save from now on is new to
+                          discover. Includes text typed before but not saved
+                          yet. Nothing is discovered by being on screen until
+                          the announcement ends. Leaving Neovim commits.
+
+:Fog commit               End the announcement. What was saved under it, and
+                          text not saved yet, is to be discovered. *:Fog-commit*
+
+:Fog rollback             Cancel the announcement. What was saved under it
+                          becomes known. The text stays. *:Fog-rollback*
 
 :Fog[!] cover {all|rev}                                            *:Fog-cover*
                           Start over. `all` makes every line undiscovered
                           again. {rev} does so for what changed since then and
                           takes everything else as known. Throws away what was
                           discovered and acknowledged, so it asks first,
-                          unless [!] is given.
+                          unless [!] is given. {rev} needs git.
 
 :Fog sync                 Look for changes now. Reports how many files changed
                           since the last look, in how many ranges, and how
-                          much is undiscovered in total.
+                          much is undiscovered or was never opened.
 
 :Fog enable               Master switch. What is written while it is off is
 :Fog disable              undiscovered once it is on again.
@@ -81,6 +96,9 @@ you already know as known.
   a            Acknowledge what was discovered below this node
   A            Acknowledge everything below this node
   r            Sync
+  <  >         The map one step of the timeline earlier or later
+  [  ]         The map one batch earlier or later
+  t            The list of batches and steps, and back. <CR> on one shows it
   q  <Esc>     Close
 
 ==============================================================================
@@ -91,8 +109,9 @@ Passed to `require('fog-of-war').setup()`.
   enabled               Start active. Default true.
   delay                 Milliseconds on screen before a line is discovered.
                         Default 1200. Scrolling starts the wait again.
-  fade.duration         Milliseconds the background takes to dissolve.
-  fade.steps            Steps it takes. 0 cuts instead.
+  animation.fps         Frames per second of moving fog, 0 holds it still.
+                        Default 12. Only with iris.nvim, like the next one.
+  animation.fade        Milliseconds the fog takes to clear. Default 700.
   signs.undiscovered    Default "▓".
   signs.discovered      Default "░".
   signs.priority        Default 20, above diagnostics.
@@ -102,11 +121,13 @@ Passed to `require('fog-of-war').setup()`.
   contributors.colors   Colours by email, to pin somebody to one.
   background            "#rrggbb" to shift. Detected when nil: `Normal` first,
                         then the terminal.
-  effects               function(color) returning a list of iris recolor
-                        effects that turn the background into fog.
+  effects               What the fog is made of. nil: drifting mist with
+                        iris.nvim, a plain tint without. false: always the
+                        plain tint. Or function(color) returning a list of
+                        iris effects.
   minimap.width         Default 48.
   minimap.border        Default "rounded".
-  max_file_size         Bytes. Larger files are never fogged. Default 1 MiB.
+  max_file_size         Bytes. Larger files count as one place. Default 1 MiB.
   data                  Where state is kept. `fog` needs the same path in
                         $FOG_DATA when this is changed.
 
@@ -115,8 +136,8 @@ Passed to `require('fog-of-war').setup()`.
 
 `bin/fog` announces that something else is about to write: >
 
-  fog write on  [dir]
-  fog write off [dir]
+  fog begin  [dir]
+  fog commit [dir]
 <
 While a writer is active Neovim follows the files closely and the minimap says
 so. Content written without an announcement is found too, only later.
@@ -131,7 +152,8 @@ so. Content written without an announcement is found too, only later.
   status(opts)          opts: `range` { first, last }. Defaults to the
                         visual selection, then to the cursor line.
   ack(scope, opts)      opts: `unseen` boolean, `range` { first, last }
-  write(on)             nil toggles
+  begin()  commit()  rollback()
+  timeline()            Open the minimap on the timeline
   cover(target, opts)   target: 'all' or a revision. opts: `force` boolean,
                         does not ask
   sync()                Look for changes, quietly

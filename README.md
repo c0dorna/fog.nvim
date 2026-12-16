@@ -15,19 +15,21 @@ exactly that, per line.
 | Known | nothing | somebody else changes it |
 
 What you write and save in Neovim is known from the start. Everything else is
-fog: a repository you open for the first time, and whatever happened while
-Neovim was closed.
+fog: a project you open for the first time, and whatever happened while Neovim
+was closed. Files git ignores count like any other, and so do folders without
+git.
 
 ## Install
 
-Neovim 0.10+, git 2.31+, and
-[iris.nvim](https://github.com/paulo-granthon/iris.nvim), which does the colour
-work. With [lazy.nvim](https://github.com/folke/lazy.nvim):
+Neovim 0.10+. Git is optional and adds authors and commits.
+[iris.nvim](https://github.com/paulo-granthon/iris.nvim) is optional too: with
+it the fog is mist that drifts and tears open when you discover a line, without
+it a plain tint. With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
   'paulo-granthon/fog-of-war.nvim',
-  dependencies = { { 'paulo-granthon/iris.nvim', branch = 'v2-fixes' } },
+  dependencies = { { 'paulo-granthon/iris.nvim', branch = 'v2-fixes' } }, -- optional
   lazy = false, -- it has to see your saves to know they are yours
   opts = {},
   keys = {
@@ -64,21 +66,21 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
    absolute path from step 1.
 
    - PreToolUse, matcher "Write|Edit|NotebookEdit|Bash":
-       FOG write on "$CLAUDE_PROJECT_DIR"
+       FOG begin "$CLAUDE_PROJECT_DIR"
    - PostToolUse and PostToolUseFailure, same matcher:
-       FOG write off "$CLAUDE_PROJECT_DIR"
+       FOG commit "$CLAUDE_PROJECT_DIR"
    - Stop, no matcher:
-       FOG write off "$CLAUDE_PROJECT_DIR"
+       FOG commit "$CLAUDE_PROJECT_DIR"
 
    In another agent, use whatever runs before and after a tool that changes
    files. Without hooks of that kind, add a line to its instruction file asking
-   it to run `FOG write on` before editing files and `FOG write off` after.
+   it to run `FOG begin` before editing files and `FOG commit` after.
 
-3. The script prints nothing, needs no running Neovim, and exits 0 outside a
-   git repository, so it must never block a tool call.
+3. The script prints nothing and needs no running Neovim, so it must never
+   block a tool call.
 
-4. Verify: run `FOG write on`, check that a file appeared in
-   ~/.local/share/nvim/fog-of-war/writers, run `FOG write off`, check that it
+4. Verify: run `FOG begin`, check that a file appeared in
+   ~/.local/share/nvim/fog-of-war/writers, run `FOG commit`, check that it
    is gone. Then confirm the configuration file is still valid.
 ```
 
@@ -92,28 +94,38 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog next` / `:Fog prev` | Go to the next place to explore, across files |
 | `:Fog ack` | Acknowledge the block under the cursor, or the selected lines |
 | `:Fog ack file` / `:Fog ack all` | Acknowledge what you have seen in the file or project |
-| `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines included |
-| `:Fog status` | Explain the line under the cursor, or the selected lines: state, author, commit, what is left |
-| `:Fog write on` ... `:Fog write off` | Announce that what you write in between is new to discover |
+| `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines and unopened files included |
+| `:Fog status` | Explain the line under the cursor, or the selected lines: state, when it was found, discovered and acknowledged, author, commit, what is left |
+| `:Fog timeline` | Browse how the map looked at any moment |
+| `:Fog begin` ... `:Fog commit` | Announce that what you save in between is new to discover |
+| `:Fog rollback` | Cancel the announcement: what you saved since `begin` is known |
 | `:Fog cover all` / `:Fog cover <rev>` | Start over: put the fog back over everything, or over what changed since `rev`. Asks first |
 | `:Fog sync` | Look for changes now and report them in one line |
 | `:Fog enable` / `disable` / `toggle` | Master switch |
 | `:Fog help [command]` | Show every command, or explain one |
 
-**A repository you already know** starts covered like any other.
-`:Fog! ack all` takes all of it as known. `:Fog cover HEAD~20` then puts the fog
-back over the last twenty commits only.
+**A project you already know** starts covered like any other. `:Fog! ack all`
+takes all of it as known. `:Fog cover HEAD~20` then puts the fog back over the
+last twenty commits only.
 
-**`:Fog write on`** is for when whoever is typing is not whoever will need to
-know the code, such as on somebody else's machine. Say it before you start and
-`:Fog write off` when you are done: what you typed in between becomes
-undiscovered, what came before or after does not. Outside Neovim the same
-announcement is `fog write on` and `fog write off`, from `bin/fog`. That one
-makes Neovim follow the files closely; it never marks your own saves.
+**`:Fog begin`** is for when whoever is typing is not whoever will need to know
+the code, such as on somebody else's machine. Every save until `:Fog commit` is
+to be discovered, text typed before but not saved yet included, and nothing is
+discovered by being on your screen meanwhile. `:Fog rollback` changes your mind.
+Outside Neovim the same announcement is `fog begin` and `fog commit`, from
+`bin/fog`. That one makes Neovim follow the files closely; it never marks your
+own saves.
+
+### Timeline
+
+History comes in batches. A batch is everything between two acknowledgements:
+each time new code appears is a step of it, and the acknowledgement is its end.
+`:Fog timeline` lists them, and the minimap shows the map as it was at any step.
 
 ### Minimap
 
-Every place left to explore, as a tree, with the same signs and colours.
+Every place left to explore, as a tree, with the same signs and colours. Files
+nobody ever opened are counted per directory and listed once unfolded.
 
 | Key | Effect |
 |---|---|
@@ -122,6 +134,9 @@ Every place left to explore, as a tree, with the same signs and colours.
 | `a` | Acknowledge what was seen below this node |
 | `A` | Acknowledge everything below this node |
 | `r` | Sync |
+| `<`, `>` | The map one step earlier or later |
+| `[`, `]` | The map one batch earlier or later |
+| `t` | The timeline, and back |
 | `q`, `<Esc>` | Close |
 
 ## Configuration
@@ -132,7 +147,7 @@ These are the defaults.
 require('fog-of-war').setup({
   enabled = true,
   delay = 1200,                            -- ms on screen before a line is discovered
-  fade = { duration = 500, steps = 8 },    -- steps = 0 cuts instead of dissolving
+  animation = { fps = 12, fade = 700 },    -- only with iris.nvim, fps = 0 holds it still
   signs = { undiscovered = '▓', discovered = '░', priority = 20 },
 
   color = '#e0af68',                       -- you, and anything not committed yet
@@ -143,12 +158,10 @@ require('fog-of-war').setup({
   },
 
   background = nil,                        -- the colour to shift, detected when nil
-  effects = function(color)                -- any iris recolor effects
-    return { require('iris.fx').toward({ color = color, amount = 0.16 }) }
-  end,
+  effects = nil,                           -- false: plain tint, or a function, see below
 
   minimap = { width = 48, border = 'rounded' },
-  max_file_size = 1024 * 1024,             -- bytes; larger files are never fogged
+  max_file_size = 1024 * 1024,             -- bytes; larger files count as one place
   data = vim.fn.stdpath('data') .. '/fog-of-war',
 })
 ```
@@ -157,13 +170,17 @@ require('fog-of-war').setup({
 looks the same in every repository. Uncommitted content has no author yet and
 uses your own colour.
 
-**The fog is made of iris effects.** `effects` receives the contributor's
-colour and returns what to do to the background. A colder, darker fog:
+**With iris.nvim the fog can be made of any of its effects.** `effects` receives
+the contributor's colour and returns what to do to the background. Calm water
+instead of mist:
 
 ```lua
 effects = function(color)
   local fx = require('iris.fx')
-  return { fx.toward({ color = color, amount = 0.25 }), fx.brightness(0.7) }
+  return {
+    fx.oceanic({ speed = 0.05, intensity = 0.4, blend = 'screen', alpha = 0.4 }),
+    fx.toward({ color = color, amount = 0.2 }),
+  }
 end
 ```
 
@@ -175,25 +192,35 @@ the line. `signcolumn = 'yes:2'` makes room for both.
 
 ## How it works
 
-Each worktree gets a private git index and object directory under `data`. A sync
-snapshots the worktree into it and compares that with the previous snapshot.
-Whatever differs is new, unless a save made in this editor explains it. Nothing
-is ever written to your repository, and gitignored files are left out.
+A file nobody opened is undiscovered, and nothing needs to be stored to know
+that. What is remembered is what you have seen: the state of each line next to a
+short fingerprint of it, which is enough to find the line again after the file
+changes. The text itself is never copied, so secrets stay where they are.
 
-The last few versions of each changed file are remembered with their marks, so
-switching branches and back restores the fog as it was, and a line acknowledged
-on one branch is not new again when it arrives through a merge. A worktree
-opened for the first time starts from what you know in its sibling.
+A sync lists the directory on background threads and compares it with the last
+listing. Files that changed are read again, and whatever is new in them is fog,
+unless a save made in this editor explains it. Your files and repository are
+only ever read.
+
+The last few versions of each file are remembered, so switching branches and
+back restores the fog as it was, and a line acknowledged on one branch is not
+new again when it arrives through a merge. A git worktree opened for the first
+time starts from what you know in its sibling.
 
 Syncs run when Neovim starts, gains focus, reads or writes a file, leaves a
-terminal, or hears from `fog`, and take under 100 ms in the background on a
-repository with ten thousand files.
+terminal, or hears from `fog`. In very large directories full listings are
+spaced out, while the files you have open are always up to date.
 
 ## Limits
 
-- Only files in a git worktree.
+- A repository inside another directory is a project of its own.
+- A file outside any repository belongs to the working directory, or only to its
+  own directory when that is home or above.
+- Symbolic links, and what git keeps in `.git`, are left out.
 - Deleted lines leave nothing to mark.
-- Files in an encoding other than UTF-8 may show less fog than they should.
+- After acknowledging a project without opening its files, the first 256 MB of
+  them are read in the background. A change to a file beyond that makes all of
+  it undiscovered, not only the lines that changed.
 
 ## Development
 

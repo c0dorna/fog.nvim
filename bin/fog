@@ -1,32 +1,45 @@
 #!/bin/sh
 # Tells running Neovim instances that something outside them writes code.
 #
-#   fog write on  [dir]   about to write
-#   fog write off [dir]   done writing
+#   fog begin  [dir]   about to write
+#   fog commit [dir]   done writing
 #
 # Content written while no instance is running needs no announcement: it is
-# found the next time one opens.
+# found the next time one opens. `fog write on` and `fog write off` mean the
+# same.
 set -eu
 
 data=${FOG_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/fog-of-war}
 
 usage() {
-  echo 'usage: fog write on|off [dir]' >&2
+  echo 'usage: fog begin|commit [dir]' >&2
   exit 2
 }
 
-[ "${1:-}" = write ] || usage
-dir=${3:-$PWD}
-root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || exit 0
-root=$(cd "$root" && pwd -P)
+action=${1:-}
+[ $# -eq 0 ] || shift
+if [ "$action" = write ]; then
+  case ${1:-} in
+    on) action=begin ;;
+    off) action=commit ;;
+    *) usage ;;
+  esac
+  shift
+fi
+dir=${1:-$PWD}
+root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || root=$dir
+root=$(cd "$root" 2>/dev/null && pwd -P) || exit 0
 id=$(printf %s "$root" | cksum | tr ' ' '-')
 
-mkdir -p "$data/writers"
-case ${2:-} in
-  on) printf '%s\n' "$root" >"$data/writers/$id" ;;
-  off)
+case $action in
+  begin)
+    mkdir -p "$data/writers"
+    printf '%s\n' "$root" >"$data/writers/$id"
+    ;;
+  commit)
+    mkdir -p "$data/writers"
     rm -f "$data/writers/$id"
-    # Seen even when `on` never ran.
+    # Seen even when `begin` never ran.
     : >"$data/writers/.pulse"
     ;;
   *) usage ;;

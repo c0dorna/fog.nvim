@@ -41,21 +41,40 @@ function M.wait(condition, message)
   assert(vim.wait(8000, condition, 10), message or 'timed out')
 end
 
+---Waits until nothing happens in the background any more.
+function M.settle(project, condition)
+  M.wait(function()
+    return (not condition or condition()) and not project.busy and not project.baking and next(project.blaming) == nil
+  end)
+end
+
+---Fingerprints of some lines.
+function M.print(lines)
+  return require('fog-of-war.pool').fingerprint(lines)
+end
+
+---A save made in this editor.
+function M.save(project, rel, lines, from, tx)
+  M.write(project.root .. '/' .. rel, lines)
+  project:observe(rel, M.print(lines), M.print(from), tx)
+end
+
 ---Runs one sync to completion, blame included. The first one of a project
 ---stands for a project that is known already, unless `first_visit`.
 function M.sync(project, first_visit)
-  local done, fresh = false, not project.state.tree and not first_visit
+  local done, fresh = false, not project.state.born and not first_visit
   project:sync({
     done = function(ok)
       assert(ok, 'sync failed')
       done = true
     end,
   })
-  M.wait(function()
-    return done and not project.busy and next(project.blaming) == nil
+  M.settle(project, function()
+    return done
   end)
   if fresh then
     project:acknowledge(nil, true)
+    M.settle(project)
   end
 end
 
@@ -63,7 +82,8 @@ end
 function M.states(project, rel, count)
   local version, out = project:latest(rel), {}
   for l = 1, count do
-    out[l] = version and version.marks[l] and tostring(version.marks[l].s) or '.'
+    local mark = version and version.marks[l]
+    out[l] = mark and mark.s > 0 and tostring(mark.s) or '.'
   end
   return table.concat(out)
 end
