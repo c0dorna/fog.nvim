@@ -38,8 +38,8 @@ M.list = {
     usage = ':Fog next',
     brief = 'Go to the next place to explore',
     detail = {
-      'Walks across files and starts over at the end. Undiscovered places come',
-      'first; once there are none left it walks the discovered ones.',
+      'Walks across files. Undiscovered places come first; once there are none',
+      'left it walks the discovered ones.',
     },
     run = function()
       fog().next()
@@ -197,7 +197,7 @@ function M.help(name)
     end
     vim.list_extend(lines, { { { '' } }, { { ':Fog help <command> tells more about one of them.', 'Comment' } } })
   end
-  require('fog-of-war.popup').show(command and 'fog ' .. name or 'fog', lines)
+  require('fog-of-war.popup').page('help' .. (command and '/' .. name or ''), lines)
 end
 
 ---@param opts table what nvim_create_user_command passes on

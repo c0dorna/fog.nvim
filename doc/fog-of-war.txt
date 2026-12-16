@@ -60,7 +60,8 @@ worktree is undiscovered, whether or not Neovim was running at the time.
 :Fog disable              undiscovered once it is on again.
 :Fog toggle
 
-:Fog help [command]       Show every command, or explain one.        *:Fog-help*
+:Fog help [command]       Show every command, or explain one, in a split that
+                          `q` closes.                                *:Fog-help*
 
 ==============================================================================
 3. MINIMAP                                                 *fog-of-war-minimap*

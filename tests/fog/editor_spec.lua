@@ -325,18 +325,26 @@ describe('editor', function()
     end
   end)
 
-  it('has help for every command, in the popup and in the manual', function()
+  it('has help for every command, in a window of its own and in the manual', function()
     local commands = require('fog-of-war.commands')
     local manual = table.concat(vim.fn.readfile('/' .. fog.cli():gsub('bin/fog$', 'doc/fog-of-war.txt'):sub(2)), '\n')
+    local function page()
+      return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+    end
+    local windows = #api.nvim_list_wins()
     vim.cmd('Fog help')
-    local overview = popup(':Fog help <command>')
+    local overview = page()
     for _, command in ipairs(commands.list) do
       assert.truthy(overview:find(command.usage, 1, true), command.name)
       assert.truthy(command.name == 'map' or manual:find('Fog%[?!?%]? ' .. command.name), command.name)
       vim.cmd('Fog help ' .. command.name)
-      local text = popup(vim.pesc(command.usage .. '\n' .. command.brief))
-      assert.truthy(text:find(command.detail[1], 1, true), command.name)
+      assert.truthy(page():find(command.usage .. '\n' .. command.brief, 1, true), command.name)
+      assert.truthy(page():find(command.detail[1], 1, true), command.name)
     end
+    assert.equal(windows + 1, #api.nvim_list_wins())
+    assert.is_false(vim.bo.modifiable)
+    api.nvim_feedkeys('q', 'x', false)
+    assert.equal(windows, #api.nvim_list_wins())
   end)
 
   it('completes commands and what they accept', function()
