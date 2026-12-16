@@ -93,7 +93,7 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog ack file` / `:Fog ack all` | Acknowledge what you have seen in the file or project |
 | `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines included |
 | `:Fog status` | Explain the line under the cursor, or the selected lines: state, author, commit, what is left |
-| `:Fog write [on\|off]` | Treat saves made here as new content |
+| `:Fog write on` ... `:Fog write off` | Announce that what you write in between is new to discover |
 | `:Fog cover [rev]` | Put the fog back over everything, or over what changed since `rev` |
 | `:Fog sync` | Look for changes now |
 | `:Fog enable` / `disable` / `toggle` | Master switch |
@@ -104,7 +104,9 @@ opened its content is taken as known, so start there when it is not.
 `:Fog cover HEAD~20` covers the last twenty commits only.
 
 **`:Fog write on`** is for when whoever is typing is not whoever will need to
-know the code, such as on somebody else's machine. Outside Neovim the same
+know the code, such as on somebody else's machine. Say it before you start and
+`:Fog write off` when you are done: what you typed in between becomes
+undiscovered, what came before or after does not. Outside Neovim the same
 announcement is `fog write on` and `fog write off`, from `bin/fog`. That one
 makes Neovim follow the files closely; it never marks your own saves.
 

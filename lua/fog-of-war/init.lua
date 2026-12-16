@@ -93,7 +93,7 @@ local function on_read(buf)
   if not attached then
     return
   end
-  attached.text = api.nvim_buf_get_lines(buf, 0, -1, false)
+  attached.text, attached.steps = api.nvim_buf_get_lines(buf, 0, -1, false), {}
   attached.project:observe(attached.rel, 'read', attached.text)
   -- Paints from the last snapshot right away; the sync corrects it.
   git.spawn(function()
@@ -115,9 +115,14 @@ local function on_write(buf, file)
   end
   local attached = view.attach(buf)
   local own = attached and attached.rel == rel and attached.project.root == root
-  project.get(root):observe(rel, 'write', lines, own and attached.text or {})
+  local from, p = own and attached.text or {}, project.get(root)
+  for _, step in ipairs(own and attached.steps or {}) do
+    p:observe(rel, 'write', step.lines, from, step.writing)
+    from = step.lines
+  end
+  p:observe(rel, 'write', lines, from)
   if own then
-    attached.text = lines
+    attached.text, attached.steps = lines, {}
   end
   M.sync()
 end
@@ -278,8 +283,16 @@ function M.write(on)
   if on == nil then
     on = not p.writing
   end
+  if on ~= p.writing then
+    -- Unsaved text belongs to the side of the announcement it was typed on.
+    for buf, attached in pairs(view.buffers) do
+      if attached.project == p and vim.bo[buf].modified then
+        table.insert(attached.steps, { lines = api.nvim_buf_get_lines(buf, 0, -1, false), writing = p.writing })
+      end
+    end
+  end
   p.writing = on
-  say(on and 'writing: what you save now is new content' or 'done writing')
+  say(on and 'writing: what you type from now on is new to discover, until :Fog write off' or 'done writing')
   minimap.render()
 end
 

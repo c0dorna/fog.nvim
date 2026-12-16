@@ -47,8 +47,11 @@ worktree is undiscovered, whether or not Neovim was running at the time.
                           [!] includes undiscovered lines in file and all.
 
 :Fog write [on|off]                                                *:Fog-write*
-                          While on, saves made in this editor count as new
-                          content. Toggles without an argument.
+                          Announce that what you type from now on is new to
+                          discover, until `off`. Text typed before or after
+                          is not affected, saved or not. Nothing is discovered
+                          by being on screen while this is on. Toggles without
+                          an argument.
 
 :Fog cover [rev]                                                   *:Fog-cover*
                           Cover everything, or what changed since [rev].

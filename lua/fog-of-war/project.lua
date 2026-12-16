@@ -292,10 +292,14 @@ end
 ---@param kind 'read'|'write' a read shows foreign content, a write explains new content
 ---@param lines string[]
 ---@param prev? string[] the text the edit started from
-function Project:observe(rel, kind, lines, prev)
+---@param writing? boolean whether the edit was announced as new content, if not the same as now
+function Project:observe(rel, kind, lines, prev, writing)
   local queue = self.saves[rel] or {}
   self.saves[rel] = queue
-  local external = kind == 'read' or self.writing
+  if writing == nil then
+    writing = self.writing
+  end
+  local external = kind == 'read' or writing
   local last = queue[#queue]
   if last and not last.external and not external then
     last.lines = lines

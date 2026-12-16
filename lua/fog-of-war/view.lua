@@ -14,6 +14,7 @@ local ns = api.nvim_create_namespace('fog-of-war')
 ---@field project FogProject
 ---@field rel string
 ---@field text string[] content as last read or written
+---@field steps { lines: string[], writing: boolean }[] unsaved text, each time writing went on or off
 ---@field fading? { rows: table<integer, boolean>, since: integer, tick: integer }
 
 ---@type table<integer, FogBuffer>
@@ -132,7 +133,8 @@ function M.reveal()
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
     local buf = api.nvim_win_get_buf(win)
     local attached = M.buffers[buf]
-    if attached then
+    -- Whoever announced to be writing is not the one exploring.
+    if attached and not attached.project.writing then
       local lines, rows = text(buf), {}
       local marks = attached.project:marks(attached.rel, lines)
       if next(marks) then
@@ -184,7 +186,7 @@ function M.attach(buf)
   local attached = M.buffers[buf]
   if not attached or attached.rel ~= rel or attached.project.root ~= root then
     M.detach(buf)
-    attached = { project = project.get(root), rel = rel, text = {} }
+    attached = { project = project.get(root), rel = rel, text = {}, steps = {} }
     M.buffers[buf] = attached
     attached.project.open[rel] = (attached.project.open[rel] or 0) + 1
   end
