@@ -2,12 +2,30 @@
 ---of them writes to it.
 local M = {}
 
+---The longest the editor had to wait for any of this, in milliseconds.
+M.longest = 0
+
+local since
+
+---Starts measuring how long the editor is kept waiting. Also called after
+---asking a question, as that is no work.
+function M.clock()
+  since = vim.uv.hrtime()
+end
+
+---Ends what `clock` started.
+function M.held()
+  M.longest = math.max(M.longest, (vim.uv.hrtime() - since) / 1e6)
+end
+
 ---@param start fun(resume: fun(...))
 ---@return any ...
 function M.await(start)
   local co = coroutine.running()
   start(vim.schedule_wrap(function(...)
+    M.clock()
     coroutine.resume(co, ...)
+    M.held()
   end))
   return coroutine.yield()
 end

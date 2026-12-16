@@ -44,7 +44,11 @@ end
 ---Waits until nothing happens in the background any more.
 function M.settle(project, condition)
   M.wait(function()
-    return (not condition or condition()) and not project.busy and not project.baking and next(project.blaming) == nil
+    return (not condition or condition())
+      and not project.busy
+      and not project.baking
+      and not project.sweeping
+      and next(project.blaming) == nil
   end)
 end
 

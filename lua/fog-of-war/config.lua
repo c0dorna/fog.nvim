@@ -9,7 +9,7 @@ M.defaults = {
 
   -- Only with iris.nvim: how often the fog moves, 0 holds it still, and how
   -- long it takes to clear once a line is discovered.
-  animation = { fps = 12, fade = 700 },
+  animation = { fps = 12, fade = 1000 },
 
   signs = {
     undiscovered = '▓',
@@ -53,8 +53,13 @@ M.defaults = {
 
 M.options = vim.deepcopy(M.defaults)
 
+---What `setup` was called with.
+---@type FogConfig|nil
+M.given = nil
+
 ---@param options FogConfig|nil
 function M.setup(options)
+  M.given = options
   M.options = vim.tbl_deep_extend('force', vim.deepcopy(M.defaults), options or {})
 end
 

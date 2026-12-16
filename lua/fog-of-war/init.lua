@@ -39,8 +39,12 @@ function M.current(create)
 end
 
 ---The same for a command, which says so when there is none.
+---@param project_shown FogProject|nil the one to take when the current window belongs to the plugin
 ---@return FogProject|nil
-local function here()
+local function here(project_shown)
+  if project_shown then
+    return project_shown
+  end
   local p = M.current(true)
   if not p then
     say('no project here: open a file first, home and above are never taken as one')
@@ -144,6 +148,7 @@ local function on_marks(project_changed, paths)
     end
   end
   minimap.render()
+  status.refresh(project_changed)
   if project_changed.first then
     project_changed.first = nil
     say(
@@ -194,6 +199,21 @@ local function on_write(buf, file)
   M.sync()
 end
 
+---Waits for what was saved here to be weighed. Forgotten before that, it would
+---come back as foreign.
+local function settle()
+  for _, p in pairs(project.all) do
+    if p:unsettled() then
+      p:sync({ scan = false })
+    end
+  end
+  vim.wait(3000, function()
+    return not vim.iter(pairs(project.all)):any(function(_, p)
+      return p:unsettled()
+    end)
+  end, 10)
+end
+
 local function wire()
   local group = api.nvim_create_augroup(GROUP, { clear = true })
   local function on(events, callback, pattern)
@@ -215,6 +235,9 @@ local function wire()
     view.detach(args.buf)
   end)
 
+  on('BufWinEnter', function(args)
+    view.opened(args.buf)
+  end)
   on({ 'WinScrolled', 'BufWinEnter', 'TabEnter', 'WinNew' }, view.look)
   on({ 'TextChanged', 'TextChangedI' }, function(args)
     if view.buffers[args.buf] then
@@ -269,21 +292,7 @@ local function wire()
   end)
 
   on('VimLeavePre', function()
-    -- A save nobody has weighed yet would come back as foreign next time.
-    local function settled()
-      for _, p in pairs(project.all) do
-        if p:unsettled() then
-          return false
-        end
-      end
-      return true
-    end
-    for _, p in pairs(project.all) do
-      if p:unsettled() then
-        p:sync({ scan = false })
-      end
-    end
-    vim.wait(3000, settled, 10)
+    settle()
   end)
 end
 
@@ -319,6 +328,7 @@ function M.disable()
   edit_timer:stop()
   writers.stop()
   minimap.close()
+  status.close()
   view.stop()
 end
 
@@ -334,9 +344,93 @@ function M.setup(options)
   config.setup(options)
   project.all = {}
   paint.reset()
-  if config.options.enabled then
+  local kept = _G.fog_of_war_kept
+  _G.fog_of_war_kept = nil
+  if not kept and config.options.enabled or kept and kept.active then
     M.enable()
   end
+  for _, announced in ipairs(kept and kept.projects or {}) do
+    project.get(announced.root, announced.flat).tx = announced.tx
+  end
+  for buf, was in pairs(kept and kept.buffers or {}) do
+    local attached = active and api.nvim_buf_is_valid(buf) and view.attach(buf)
+    if attached then
+      attached.text, attached.step, attached.shown = was.text, was.step, was.shown
+      view.draw(buf)
+    end
+  end
+end
+
+---Stops, and leaves what only this instance knows for the next `setup`: what is
+---announced, and what unsaved buffers started from. Plugin managers that can
+---reload a plugin call this.
+function M.deactivate()
+  settle()
+  local kept = { active = active, projects = {}, buffers = {} }
+  for _, p in pairs(project.all) do
+    if p.tx then
+      table.insert(kept.projects, { root = p.root, flat = p.flat, tx = p.tx })
+    end
+  end
+  for buf, attached in pairs(view.buffers) do
+    kept.buffers[buf] = { text = attached.text, step = attached.step, shown = attached.shown }
+  end
+  M.disable()
+  _G.fog_of_war_kept = kept
+end
+
+---Loads the plugin again from disk, without restarting Neovim. When that fails
+---the version that was running goes on.
+---@param everywhere? boolean in every Neovim of yours that has it, not only here
+function M.reload(everywhere)
+  local options, old = config.given, {}
+  if everywhere then
+    local ok, servers = pcall(vim.fn.serverlist, { peer = true })
+    servers = ok and servers or vim.fn.glob(vim.fs.dirname(vim.v.servername) .. '/nvim.*', true, true)
+    for _, server in ipairs(servers) do
+      local channel
+      if server ~= vim.v.servername then
+        ok, channel = pcall(vim.fn.sockconnect, 'pipe', server, { rpc = true })
+        channel = ok and channel > 0 and channel or nil
+      end
+      if channel then
+        vim.rpcnotify(
+          channel,
+          'nvim_exec_lua',
+          "local fog = package.loaded['fog-of-war'] if fog and fog.reload then fog.reload() end",
+          {}
+        )
+        -- It may be busy. Nobody waits for it, but it has to get the message.
+        vim.defer_fn(function()
+          pcall(vim.fn.chanclose, channel)
+        end, 2000)
+      end
+    end
+  end
+  M.deactivate()
+  for name, module in pairs(package.loaded) do
+    if name == 'fog-of-war' or vim.startswith(name, 'fog-of-war.') then
+      old[name], package.loaded[name] = module, nil
+    end
+  end
+  local kept = _G.fog_of_war_kept
+  local ok, err = pcall(function()
+    require('fog-of-war').setup(options)
+  end)
+  if not ok then
+    for name in pairs(package.loaded) do
+      if name == 'fog-of-war' or vim.startswith(name, 'fog-of-war.') then
+        package.loaded[name] = nil
+      end
+    end
+    for name, module in pairs(old) do
+      package.loaded[name] = module
+    end
+    _G.fog_of_war_kept = kept
+    M.setup(options)
+    return vim.notify('fog-of-war: not reloaded, the old version goes on: ' .. err, vim.log.levels.ERROR)
+  end
+  say('reloaded')
 end
 
 ---Announces that what is saved from now on is new to discover, for when whoever
@@ -428,7 +522,12 @@ function M.status(opts)
   if not active then
     return say('off, :Fog enable switches it on')
   elseif not view.buffers[buf] then
-    return say('this buffer is not a file')
+    local p = here()
+    if p then
+      M.sync()
+      status.show_project(p)
+    end
+    return
   end
   if not range then
     local row = api.nvim_win_get_cursor(0)[1]
@@ -467,6 +566,55 @@ function M.ack(scope, opts)
     return say('this buffer is not a file')
   end
   say(status.acknowledged(p:acknowledge(scope == 'file' and attached.rel or nil, opts.unseen == true)))
+end
+
+---Takes the last acknowledgement back. Again for the one before it.
+function M.undo()
+  local p = here(minimap.project())
+  if not p then
+    return
+  end
+  local result = p:undo()
+  if not result then
+    return say('no acknowledgement to take back')
+  end
+  say(
+    ('took back the acknowledgement of %s: %s%s. %s'):format(
+      status.date(result.t),
+      status.plural(result.lines, 'line'),
+      result.files > 0 and ' and ' .. status.plural(result.files, 'unopened file') or '',
+      result.left > 0 and result.left .. ' more to take back' or 'No more to take back'
+    )
+  )
+  view.look()
+end
+
+---Takes discoveries back: the lines are undiscovered again, and stay that way on
+---screen until their file is opened the next time.
+---@param scope? 'hunk'|'file'|'all' defaults to the block under the cursor
+---@param opts? { range?: integer[] }
+function M.undiscover(scope, opts)
+  local buf, p = api.nvim_get_current_buf(), here()
+  if not p then
+    return
+  end
+  local range = opts and opts.range
+  if range or scope == nil or scope == 'hunk' then
+    local rows = range and {} or view.block(buf, api.nvim_win_get_cursor(0)[1])
+    for row = range and range[1] or 1, range and range[2] or 0 do
+      rows[row] = true
+    end
+    if not view.undiscover(buf, rows) then
+      say('nothing discovered here')
+    end
+    return
+  end
+  local attached = view.buffers[buf]
+  if scope == 'file' and not attached then
+    return say('this buffer is not a file')
+  end
+  local lines, files = p:undiscover(scope == 'file' and attached.rel or nil)
+  say(('%s in %s undiscovered again'):format(status.plural(lines, 'line'), status.plural(files, 'file')))
 end
 
 ---Jumps to the closest place to explore, across files. What is new comes first,
@@ -581,6 +729,7 @@ function M.cover(target, opts)
     then
       return say('nothing was covered')
     end
+    git.clock()
     while p.busy or not p.ready do
       git.await(function(resume)
         vim.defer_fn(resume, 20)

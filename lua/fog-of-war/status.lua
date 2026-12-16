@@ -1,4 +1,5 @@
----What the fog knows about a line or a selection, put into words.
+---What the fog knows about a line or a selection, put into words, and what it is
+---doing in the background. Kept up to date for as long as it is on screen.
 local M = {}
 
 local align = require('fog-of-war.align')
@@ -11,6 +12,10 @@ local view = require('fog-of-war.view')
 local writers = require('fog-of-war.writers')
 
 local api = vim.api
+
+-- Milliseconds between two looks at how far the background work is.
+local INTERVAL = 100
+local BAR = 12
 
 local NAMES = { [align.UNSEEN] = 'undiscovered', [align.SEEN] = 'discovered' }
 
@@ -39,10 +44,10 @@ function M.acknowledged(result)
   )
 end
 
----@param time integer
+---@param time number
 ---@return string
 function M.date(time)
-  return tostring(os.date('%Y-%m-%d %H:%M', time))
+  return tostring(os.date('%Y-%m-%d %H:%M', math.floor(time)))
 end
 
 ---@param first integer
@@ -56,6 +61,80 @@ end
 ---@param ... any chunks
 local function field(label, ...)
   return { { ('%-8s'):format(label), 'Comment' }, ... }
+end
+
+---@param progress FogProgress
+---@param noun string
+---@return table chunk
+local function bar(progress, noun)
+  local done, total = progress.done, progress.total
+  if not total or total == 0 then
+    return { ('%d %s so far'):format(done, noun) }
+  end
+  local share = math.min(1, done / total)
+  local full = math.floor(share * BAR + 0.5)
+  local signs = config.options.signs
+  return {
+    ('%s%s %3d%%  %d of %d %s'):format(
+      signs.undiscovered:rep(full),
+      signs.discovered:rep(BAR - full),
+      math.floor(share * 100),
+      done,
+      total,
+      noun
+    ),
+  }
+end
+
+---@param ms number
+---@return string
+local function duration(ms)
+  return ms < 1000 and ('%d ms'):format(math.ceil(ms)) or ('%.1f s'):format(ms / 1000)
+end
+
+---What happens in the background, and what came of it last time.
+---@param project FogProject
+---@return table[] lines
+function M.progress(project)
+  local work, out, files = project.work, {}, project.files or project.state.files
+  if files and files > 0 then
+    local opened = files - project:unopened().count
+    out[1] = field('Map', bar({ done = opened, total = files }, 'files opened or known'))
+  end
+  if work.walk then
+    out[#out + 1] = field(project.state.surveyed and 'Look' or 'Visit', bar(work.walk, 'files listed'))
+  elseif project.scanned then
+    out[#out + 1] = field('Looked', {
+      ('%d s ago, %s in %s'):format(
+        (vim.uv.now() - project.scanned) / 1000,
+        M.plural(project.files, 'file'),
+        duration(project.scan_cost)
+      ),
+    })
+  end
+  if work.read then
+    out[#out + 1] = field('Read', bar(work.read, 'changed files'))
+  end
+  if work.bake then
+    out[#out + 1] = field('Follow', bar(work.bake, 'acknowledged files read'))
+  elseif project.followed then
+    local followed = project.followed
+    out[#out + 1] = field('Follow', {
+      ('%s by line%s, in %s'):format(
+        M.plural(followed.files, 'acknowledged file'),
+        followed.whole > 0 and (', %d only as a whole'):format(followed.whole) or '',
+        duration(followed.cost)
+      ),
+    })
+  end
+  if work.sweep then
+    out[#out + 1] = field('Undo', bar(work.sweep, 'parts taken back'))
+  end
+  if work.blame then
+    out[#out + 1] = field('Authors', bar(work.blame, 'files'))
+  end
+  out[#out + 1] = field('Pause', { ('%s at most that Neovim had to wait for this'):format(duration(git.longest)) })
+  return out
 end
 
 ---Why a file has nothing to tell, if there is such a reason.
@@ -128,6 +207,8 @@ local function history(project, mark)
     out[#out + 1] = field('Seen', { M.date(mark.d) })
   elseif mark.k then
     out[#out + 1] = field('Seen', { 'acknowledged without being on screen' })
+  elseif mark.u then
+    out[#out + 1] = field('Undone', { M.date(mark.u) .. ', it was discovered before' })
   end
   if mark.k then
     out[#out + 1] = field('Acked', { M.date(mark.k) })
@@ -271,7 +352,12 @@ function M.describe(buf, first, last)
   })
 
   if counts[align.UNSEEN] > 0 then
-    out[#out + 1] = field('Next', { ('%g s on screen discovers it'):format(config.options.delay / 1000) })
+    local kept = false
+    for row = first, last do
+      kept = kept or marks[row] ~= nil and view.kept(attached, marks[row])
+    end
+    local wait = ('%g s on screen discovers it'):format(config.options.delay / 1000)
+    out[#out + 1] = field('Next', { kept and 'stays like this until you open the file again' or wait })
   end
   if #hunks > 0 and counts[align.UNSEEN] + counts[align.SEEN] > 0 then
     local command = first == last and ':Fog ack' or (':%d,%dFog ack'):format(first, last)
@@ -285,16 +371,117 @@ function M.describe(buf, first, last)
   return out
 end
 
+---What there is to say where there is no line to explain.
+---@param project FogProject
+---@return table[] lines
+local function overview(project)
+  local places = { 0, 0 }
+  for _, file in ipairs(project:fog()) do
+    for _, hunk in ipairs(file.hunks) do
+      places[hunk.s] = places[hunk.s] + 1
+    end
+  end
+  return {
+    { { vim.fn.fnamemodify(project.root, ':~'), 'Title' } },
+    field('Left', {
+      ('%d undiscovered, %d discovered, %s never opened'):format(
+        places[align.UNSEEN],
+        places[align.SEEN],
+        M.plural(project:unopened().count, 'file')
+      ),
+    }),
+  }
+end
+
+---@class FogStatus
+---@field project FogProject
+---@field win integer
+---@field facts table[]
+---@field ask fun(): table[] awaits the facts
+---@field asking boolean
+---@field again boolean
+
+---@type FogStatus|nil
+local open
+local clock = assert(vim.uv.new_timer())
+
+local function render()
+  if not open or not api.nvim_win_is_valid(open.win) then
+    open = nil
+    return clock:stop()
+  end
+  popup.update(open.win, vim.list_extend(vim.list_slice(open.facts), M.progress(open.project)))
+end
+
+---Asks again for what may have changed, if this is on screen.
+---@param project FogProject
+function M.refresh(project)
+  local shown = open
+  if not shown or shown.project ~= project or not api.nvim_win_is_valid(shown.win) then
+    return
+  elseif shown.asking then
+    shown.again = true
+    return
+  end
+  shown.asking, shown.again = true, false
+  git.spawn(function()
+    shown.facts = shown.ask()
+  end, function(ok, err)
+    shown.asking = false
+    if not ok then
+      git.report(err)
+    elseif open == shown then
+      render()
+      if shown.again then
+        M.refresh(project)
+      end
+    end
+  end)
+end
+
+function M.close()
+  clock:stop()
+  if open and api.nvim_win_is_valid(open.win) then
+    api.nvim_win_close(open.win, true)
+  end
+  open = nil
+end
+
+---@param project FogProject
+---@param title string
+---@param ask fun(): table[]
+local function show(project, title, ask)
+  local buf = api.nvim_get_current_buf()
+  git.spawn(function()
+    local facts = ask()
+    -- The answer took a moment; it is of no use over another file.
+    if api.nvim_get_current_buf() ~= buf then
+      return
+    end
+    local win = popup.show(title, vim.list_extend(vim.list_slice(facts), M.progress(project)))
+    open = { project = project, win = win, facts = facts, ask = ask, asking = false, again = false }
+    clock:start(INTERVAL, INTERVAL, vim.schedule_wrap(render))
+  end)
+end
+
 ---@param buf integer
 ---@param first integer
 ---@param last integer
 function M.show(buf, first, last)
-  git.spawn(function()
-    local lines = M.describe(buf, first, last)
-    -- The answer took a moment; it is of no use over another file.
-    if api.nvim_get_current_buf() == buf then
-      popup.show('fog ' .. span(first, last), lines)
+  local attached = view.buffers[buf]
+  show(attached.project, 'fog ' .. span(first, last), function()
+    if view.buffers[buf] ~= attached then
+      return open and open.facts or {}
     end
+    return M.describe(buf, first, math.min(last, api.nvim_buf_line_count(buf)))
+  end)
+end
+
+---For where there is no file.
+---@param project FogProject
+function M.show_project(project)
+  show(project, 'fog', function()
+    return overview(project)
   end)
 end
 

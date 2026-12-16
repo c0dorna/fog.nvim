@@ -80,11 +80,16 @@ function Shards:refresh()
   return changed
 end
 
-function Shards:flush()
-  for index, shard in pairs(self.loaded) do
-    if shard.dirty then
+---@param breathe? fun() called between two files, may await
+function Shards:flush(breathe)
+  for index = 0, self.count - 1 do
+    local shard = self.loaded[index]
+    if shard and shard.dirty then
       store.write(self:path(index), shard.items, vim.mpack)
       shard.stamp, shard.dirty = store.stamp(self:path(index)), false
+      if breathe then
+        breathe()
+      end
     end
   end
 end

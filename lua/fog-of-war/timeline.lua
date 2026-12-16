@@ -4,15 +4,15 @@
 ---
 ---Events come in batches: whatever happens after one acknowledgement, up to and
 ---including the next. The steps of a batch are the moments something new
----appeared in it.
+---appeared in it. Taking an acknowledgement back opens its batch again.
 local M = {}
 
 local git = require('fog-of-war.git')
 local store = require('fog-of-war.store')
 
 ---@class FogEvent
----@field k 'visit'|'found'|'cover'|'seen'|'ack'|'rollback'|'edit'|'blame'|'base'
----@field t integer
+---@field k 'visit'|'found'|'cover'|'seen'|'hide'|'ack'|'undo'|'rollback'|'edit'|'blame'|'base'
+---@field t number
 ---@field f? table<string, table[]|0> hunks `{ first, last, state, author|0 }` of every file whose fog changed
 ---@field r? table<string, FogMark|0> what files nobody opened count as, by path or directory
 ---@field u? integer files never opened
@@ -93,7 +93,7 @@ function Timeline:events()
     local map, cut, folded = { foggy = {}, rules = {}, unopened = 0 }, #list - LIMIT / 2, 0
     for i = 1, cut do
       replay(map, list[i])
-      folded = folded + (list[i].b or list[i].k == 'ack' and 1 or 0)
+      folded = math.max(0, folded + (list[i].b or list[i].k == 'ack' and 1 or list[i].k == 'undo' and -1 or 0))
     end
     local base = { b = folded, k = 'base', t = list[cut].t, f = map.foggy, r = map.rules, u = map.unopened }
     list = vim.list_extend({ base }, vim.list_slice(list, cut + 1))
@@ -122,6 +122,11 @@ function Timeline:batches()
       batch.ack = i
       batch = { index = batch.index + 1, from = event.t, steps = {} }
       out[#out + 1] = batch
+    elseif event.k == 'undo' and #out > 1 then
+      local later = table.remove(out).steps
+      batch = out[#out]
+      batch.ack = nil
+      vim.list_extend(batch.steps, later)
     end
   end
   return out

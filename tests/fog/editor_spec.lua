@@ -24,7 +24,12 @@ describe('editor', function()
 
   local function settle()
     h.wait(function()
-      return p.ready and not p.busy and not p.baking and next(p.saves) == nil and next(p.blaming) == nil
+      return p.ready
+        and not p.busy
+        and not p.baking
+        and not p.sweeping
+        and next(p.saves) == nil
+        and next(p.blaming) == nil
     end, 'the project never settled')
   end
 
@@ -134,6 +139,19 @@ describe('editor', function()
     end, 'it never cleared')
   end)
 
+  ---Text of the popup, once there is one that satisfies `pattern`.
+  local function popup(pattern)
+    local text
+    h.wait(function()
+      local win = vim.b.lsp_floating_preview
+      text = win
+        and api.nvim_win_is_valid(win)
+        and table.concat(api.nvim_buf_get_lines(api.nvim_win_get_buf(win), 0, -1, false), '\n')
+      return text and text:find(pattern)
+    end, 'no popup with ' .. pattern)
+    return text
+  end
+
   it('draws nothing but a tint without iris', function()
     start()
     h.write(root .. '/a.txt', { 'ai', '1', '2', '3' })
@@ -199,6 +217,89 @@ describe('editor', function()
     settle()
     assert.same({}, p:fog())
     assert.same({}, marks())
+  end)
+
+  it('keeps what is undiscovered again until the file is opened the next time', function()
+    start()
+    h.write(root .. '/a.txt', { 'x', '1', '2', 'y', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 2
+    end)
+    view.reveal()
+    assert.same({}, (painted()))
+    vim.cmd('1Fog undiscover')
+    assert.same({ 1 }, (painted()))
+    vim.cmd('Fog undiscover file')
+    assert.same({ 1, 4 }, (painted()))
+    vim.cmd('Fog status')
+    popup('stays like this until you open the file again')
+    view.reveal()
+    vim.cmd('split | split')
+    view.reveal()
+    assert.same({ 1, 4 }, (painted()))
+    vim.cmd('only | edit deep/er/b.txt | edit a.txt')
+    settle()
+    view.reveal()
+    assert.same({}, (painted()))
+  end)
+
+  it('takes the last acknowledgement back', function()
+    start()
+    h.write(root .. '/a.txt', { 'x', '1', '2', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    vim.cmd('Fog! ack file')
+    assert.same({}, marks())
+    vim.cmd('Fog')
+    api.nvim_feedkeys('u', 'x', false)
+    assert.equal('▾ a.txt ▓1\n  ▓ 1  x', table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n'))
+    api.nvim_feedkeys('q', 'x', false)
+    assert.same({ 1 }, (painted()))
+  end)
+
+  it('reloads without losing an announcement or the origin of unsaved text', function()
+    start()
+    vim.cmd.edit('a.txt')
+    settle()
+    vim.cmd('Fog begin')
+    api.nvim_buf_set_lines(0, 0, 0, false, { 'for later' })
+    vim.cmd('silent write')
+    vim.cmd.split('deep/er/b.txt')
+    api.nvim_buf_set_lines(0, 0, 0, false, { 'mine' })
+    local before, options = package.loaded['fog-of-war'], require('fog-of-war.config').given
+    vim.cmd('Fog reload')
+    local modules = { fog, project, view, paint }
+    fog, project = require('fog-of-war'), require('fog-of-war.project')
+    view, paint = require('fog-of-war.view'), require('fog-of-war.paint')
+    assert.are_not.equal(before, fog)
+    assert.equal(options, require('fog-of-war.config').given)
+    p = project.get(root)
+    settle()
+    assert.is_truthy(p.tx)
+    vim.cmd('Fog commit')
+    vim.cmd('silent write')
+    settle()
+    assert.equal('1...', h.states(p, 'a.txt', 4))
+    assert.equal('1.', h.states(p, 'deep/er/b.txt', 2))
+    vim.cmd('only!')
+
+    -- A version that does not load must not leave the editor without any.
+    package.preload['fog-of-war.align'] = function()
+      error('broken on purpose')
+    end
+    local notify, said = vim.notify, nil
+    vim.notify = function(message)
+      said = message
+    end
+    vim.cmd('Fog reload')
+    vim.notify, package.preload['fog-of-war.align'] = notify, nil
+    assert.truthy(said:find('broken on purpose', 1, true))
+    assert.equal(fog, require('fog-of-war'))
+    assert.is_truthy(fog.current())
+    assert.equal(4, #modules)
   end)
 
   it('fogs what was saved while it was off', function()
@@ -369,19 +470,6 @@ describe('editor', function()
     assert.equal(paint.groups('local'), paint.groups('jane@example.com'))
   end)
 
-  ---Text of the popup, once there is one that satisfies `pattern`.
-  local function popup(pattern)
-    local text
-    h.wait(function()
-      local win = vim.b.lsp_floating_preview
-      text = win
-        and api.nvim_win_is_valid(win)
-        and table.concat(api.nvim_buf_get_lines(api.nvim_win_get_buf(win), 0, -1, false), '\n')
-      return text and text:find(pattern)
-    end, 'no popup with ' .. pattern)
-    return text
-  end
-
   it('explains a line: state, author, commit, block and what is left', function()
     start()
     h.write(root .. '/a.txt', { 'jane', 'jane2', '1', '2', '3' })
@@ -411,6 +499,30 @@ describe('editor', function()
     api.nvim_win_set_cursor(0, { 1, 0 })
     vim.cmd('Fog status')
     popup('typed here, not saved yet')
+  end)
+
+  it('keeps the explanation up to date while it is open', function()
+    start()
+    h.write(root .. '/a.txt', { 'x', '1', '2', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    settle()
+    vim.cmd('Fog status')
+    local text = popup('Undiscovered')
+    assert.truthy(text:find('2 of 2 files opened or known', 1, true))
+    assert.truthy(text:find('Looked +%d+ s ago, 2 files in '))
+    assert.truthy(text:find('Follow +2 acknowledged files by line, in '))
+    view.reveal()
+    popup('Discovered: seen')
+    p.work.walk = { done = 50, total = 200 }
+    popup('▓▓▓░░░░░░░░░  25%%  50 of 200 files listed')
+    p.work.walk = nil
+    popup('Looked')
+    vim.cmd.enew()
+    vim.cmd('Fog status')
+    popup('0 undiscovered, 1 discovered, 0 files never opened')
   end)
 
   it('explains a selection, place by place', function()
@@ -512,6 +624,7 @@ describe('editor', function()
     end
     assert.same({ 'status', 'sync' }, complete('Fog s'))
     assert.same({ 'ack' }, complete('Fog help a'))
+    assert.same({ 'undiscover', 'undo' }, complete('Fog und'))
     assert.same({ 'all', 'file', 'hunk' }, complete('1,2Fog! ack '))
     assert.same({}, complete('Fog help ack '))
   end)

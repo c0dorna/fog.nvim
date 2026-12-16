@@ -3,6 +3,7 @@
 local M = {}
 
 local align = require('fog-of-war.align')
+local clearing = require('fog-of-war.clearing')
 local config = require('fog-of-war.config')
 local paint = require('fog-of-war.paint')
 local pool = require('fog-of-war.pool')
@@ -18,6 +19,10 @@ local CELL = 3
 local REACH = 240
 -- In a file that is a single place, how far around the cursor signs are drawn.
 local AROUND = 500
+-- Frames per second while fog clears, which is over soon and worth a smooth look.
+local CLEARING_FPS = 30
+-- Above syntax highlighting, which would hide the light on the text.
+local LIT = 200
 
 ---@class FogBuffer
 ---@field project FogProject
@@ -25,7 +30,14 @@ local AROUND = 500
 ---@field text string fingerprints of the content as last read or written
 ---@field step? { text: string, tx: string } unsaved text when an announcement ended
 ---@field print? { tick: integer, text: string }
----@field fading? { rows: table<integer, string|false>, since: integer, tick: integer } author per row
+---@field shown number when it was last opened
+---@field fading? FogFading
+
+---@class FogFading
+---@field rows table<integer, string|false> author per row
+---@field since integer
+---@field tick integer
+---@field hole FogClearing
 
 ---@type table<integer, FogBuffer>
 M.buffers = {}
@@ -118,57 +130,72 @@ function M.draw(buf)
   M.animate()
 end
 
----How much is left of a cell of fog that is clearing. Thin spots go first, so
----it tears open instead of fading evenly.
----@param progress number 0..1
----@param row integer
----@param col integer
----@return number 0..1
-local function remains(progress, row, col)
-  local thickness = require('iris.noise').fbm(col / 14, row / 3, 2)
-  return math.max(0, math.min(1, (1 - progress) * 2.2 - (1 - thickness) * 1.2 * math.min(1, progress * 4)))
-end
-
 ---@param buf integer
 ---@param row integer
 ---@param key string|nil
 ---@param time number
----@param progress number|nil how far it has cleared
-local function cover(buf, row, key, time, progress)
+---@param hole FogClearing|nil where it is clearing
+---@param progress number|nil how far that is
+local function cover(buf, row, key, time, hole, progress)
   local line = api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ''
-  local size, start, group = math.min(#line, REACH), 0, nil
+  local size = math.min(#line, REACH)
   ---The first byte of the character a byte is part of.
   local function whole(col)
     return col >= #line and #line or col + vim.str_utf_start(line, col + 1)
   end
-  local function flush(stop)
-    if not group or stop <= start then
-      return
+  ---Highlights the line in runs of the same group.
+  local function trace(step, priority, pick)
+    local start, group = 0, nil
+    local function flush(stop)
+      if not group or stop <= start then
+        return
+      end
+      api.nvim_buf_set_extmark(buf, mist, row - 1, whole(start), {
+        end_row = stop > size and row or row - 1,
+        end_col = stop > size and 0 or whole(stop),
+        hl_eol = stop > size,
+        hl_group = group,
+        priority = priority,
+        strict = false,
+      })
     end
-    api.nvim_buf_set_extmark(buf, mist, row - 1, whole(start), {
-      end_row = stop > size and row or row - 1,
-      end_col = stop > size and 0 or whole(stop),
-      hl_eol = stop > size,
-      hl_group = group,
-      priority = config.options.signs.priority,
-      strict = false,
-    })
-  end
-  for col = 0, size, CELL do
-    local strength = progress and remains(progress, row, col) or 1
-    local next_group = strength > 0 and paint.cell(key, row, col + 1, time, strength, col + CELL > size) or nil
-    if next_group ~= group then
-      flush(col)
-      start, group = col, next_group
+    for col = 0, size, step do
+      local next_group = pick(col, col + step > size)
+      if next_group ~= group then
+        flush(col)
+        start, group = col, next_group
+      end
     end
+    flush(size + 1)
   end
-  flush(size + 1)
+
+  if not hole then
+    return trace(CELL, config.options.signs.priority, function(col, tail)
+      return paint.cell(key, paint.sample(key, row, col + 1, time, tail))
+    end)
+  end
+  -- The fog itself is as coarse as ever, only the hole in it is not.
+  local cell, rgb
+  trace(1, config.options.signs.priority, function(col, tail)
+    local strength, glow = clearing.at(hole, progress, row, col)
+    if strength <= 0 then
+      return nil
+    elseif tail or cell ~= math.floor(col / CELL) then
+      cell = math.floor(col / CELL)
+      rgb = paint.sample(key, row, cell * CELL + 1, time, tail)
+    end
+    return paint.cell(key, rgb, strength, glow)
+  end)
+  trace(1, LIT, function(col, tail)
+    return not tail and paint.ink(key, (select(3, clearing.at(hole, progress, row, col)))) or nil
+  end)
 end
 
 ---Draws one frame of moving fog on the lines that are on screen.
 ---@return boolean moving whether another frame is needed
+---@return boolean hurried whether it is needed sooner than usual
 local function frame()
-  local moving, time, done = false, uv.hrtime() / 1e6, {}
+  local moving, hurried, time, done = false, false, uv.hrtime() / 1e6, {}
   for buf, attached in pairs(M.buffers) do
     local fading = attached.fading
     if
@@ -190,34 +217,42 @@ local function frame()
       done[buf] = done[buf] or {}
       for row in pairs((next(marks) or fading) and visible_rows(win) or {}) do
         local mark = marks[row]
-        local clearing = fading and fading.rows[row] ~= nil and (not mark or mark.s ~= align.UNSEEN)
-        local key = clearing and fading.rows[row] or mark and mark.a or nil
-        if not done[buf][row] and (clearing or mark and mark.s == align.UNSEEN) and paint.effects(key) then
+        local lifting = fading and fading.rows[row] ~= nil and (not mark or mark.s ~= align.UNSEEN)
+        local key = lifting and fading.rows[row] or mark and mark.a or nil
+        if not done[buf][row] and (lifting or mark and mark.s == align.UNSEEN) and paint.effects(key) then
           done[buf][row], attached.misty = true, true
-          cover(buf, row, key, time, clearing and (uv.now() - fading.since) / config.options.animation.fade or nil)
-          moving = moving or clearing or paint.moves(key)
+          if lifting then
+            cover(buf, row, key, time, fading.hole, (uv.now() - fading.since) / config.options.animation.fade)
+          else
+            cover(buf, row, key, time)
+          end
+          moving, hurried = moving or lifting or paint.moves(key), hurried or lifting
         end
       end
     end
   end
-  return moving
+  return moving, hurried
 end
 
 ---Draws the fog that is made of iris effects, and keeps it moving for as long
 ---as any of it is on screen.
 function M.animate()
-  local fps = config.options.animation.fps
-  if not frame() or fps <= 0 or drift:is_active() then
+  local moves, hurries = frame()
+  local function interval(hurried)
+    return math.max(16, math.floor(1000 / math.max(config.options.animation.fps, hurried and CLEARING_FPS or 0)))
+  end
+  if not moves or config.options.animation.fps <= 0 or drift:is_active() and not hurries then
     return
   end
-  local interval = math.max(16, math.floor(1000 / fps))
   drift:start(
-    interval,
-    interval,
+    interval(hurries),
+    interval(hurries),
     vim.schedule_wrap(function()
-      local ok, moving = pcall(frame)
-      if not ok or not moving or not focused then
+      local ok, moving, hurried = pcall(frame)
+      if not ok or not moving or not focused and not hurried then
         drift:stop()
+      else
+        drift:set_repeat(interval(hurried))
       end
       if not ok then
         vim.notify('fog-of-war: ' .. moving, vim.log.levels.ERROR)
@@ -232,6 +267,14 @@ function M.draw_all()
   end
 end
 
+---Whether a line is to stay undiscovered until its file is opened again.
+---@param attached FogBuffer
+---@param mark FogMark
+---@return boolean
+function M.kept(attached, mark)
+  return mark.s == align.UNSEEN and mark.u ~= nil and mark.u >= attached.shown
+end
+
 ---Discovers whatever undiscovered lines are on screen right now.
 function M.reveal()
   if not focused then
@@ -244,7 +287,7 @@ function M.reveal()
     if attached and not attached.project.tx then
       local marks, rows = foggy(buf), {}
       for row in pairs(next(marks) and visible_rows(win) or {}) do
-        rows[row] = marks[row] and marks[row].s == align.UNSEEN or nil
+        rows[row] = marks[row] and marks[row].s == align.UNSEEN and not M.kept(attached, marks[row]) or nil
       end
       if next(rows) then
         if config.options.animation.fps > 0 and config.options.animation.fade > 0 then
@@ -252,7 +295,13 @@ function M.reveal()
           for row in pairs(rows) do
             authors[row] = marks[row].a or false
           end
-          attached.fading = { rows = authors, since = uv.now(), tick = api.nvim_buf_get_changedtick(buf) }
+          local cursor = api.nvim_win_get_cursor(win)
+          attached.fading = {
+            rows = authors,
+            since = uv.now(),
+            tick = api.nvim_buf_get_changedtick(buf),
+            hole = clearing.new(rows, cursor[1], cursor[2]),
+          }
         end
         attached.project:advance(attached.rel, M.text(buf), rows, align.SEEN)
       end
@@ -293,11 +342,19 @@ function M.attach(buf)
   local attached = M.buffers[buf]
   if not attached or attached.rel ~= rel or attached.project.root ~= root then
     M.detach(buf)
-    attached = { project = project.get(root, flat), rel = rel, text = '' }
+    attached = { project = project.get(root, flat), rel = rel, text = '', shown = project.clock() }
     M.buffers[buf] = attached
     attached.project.open[rel] = (attached.project.open[rel] or 0) + 1
   end
   return attached
+end
+
+---A buffer that was on no window is on one now, or was read again on request.
+---@param buf integer
+function M.opened(buf)
+  if M.buffers[buf] then
+    M.buffers[buf].shown = project.clock()
+  end
 end
 
 ---@param buf integer
@@ -337,6 +394,15 @@ end
 function M.acknowledge(buf, rows)
   local attached = M.buffers[buf]
   return attached ~= nil and attached.project:advance(attached.rel, M.text(buf), rows, align.KNOWN)
+end
+
+---Takes the discovery of some lines back.
+---@param buf integer
+---@param rows table<integer, boolean>
+---@return boolean changed
+function M.undiscover(buf, rows)
+  local attached = M.buffers[buf]
+  return attached ~= nil and attached.project:advance(attached.rel, M.text(buf), rows, align.UNSEEN)
 end
 
 function M.stop()

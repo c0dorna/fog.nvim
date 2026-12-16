@@ -70,7 +70,8 @@ end
 ---@param root string
 ---@param dirs string[] relative, with a trailing slash, '' for the root
 ---@param flat boolean whether to stay out of subdirectories
----@return table<string, { [1]: string, [2]: string[] }> entries `name\0stamp\0` in order of name, and subdirectories
+---@return table<string, { [1]: string, [2]: string[], [3]: integer }> entries `name\0stamp\0` in order of name,
+---subdirectories, and how many files
 function M.list(root, dirs, flat)
   local out = {}
   for _, dir in ipairs(dirs) do
@@ -101,7 +102,7 @@ function M.list(root, dirs, flat)
       end
     end
     entries[n + 1] = ''
-    out[dir] = { concat(entries, '\0'), below }
+    out[dir] = { concat(entries, '\0'), below, n / 2 }
   end
   return out
 end

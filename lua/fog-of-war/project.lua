@@ -31,6 +31,8 @@ local BLAME_BACKGROUND = 300
 -- changes to them can be told line by line.
 local BAKE_BYTES = 256 * 1024 * 1024
 local BAKE_FLUSH = 200
+-- How many acknowledgements can be taken back.
+local UNDOABLE = 50
 -- Nanoseconds of background work between two chances for the editor to react.
 local BREATH = 8e6
 
@@ -45,12 +47,29 @@ local BREATH = 8e6
 ---@field opened table<string, boolean> files with a record that would be undiscovered without it
 ---@field foggy table<string, table[]> hunks left in files with a record, `{ first, last, state, author|0 }`
 ---@field baked? boolean
+---@field files? integer how many there were in the last listing
+---@field acks FogAck[] the ones that can be taken back, latest last
+---@field acked? number when the last one was
+---@field sweep? { t: number, prefix: string }[] acknowledgements being taken back from files nobody opened
+
+---@class FogAck
+---@field t number unique, lines acknowledged by it carry it
+---@field files string[] files it changed lines of
+---@field prefix? string what it said of files nobody opened, see `set_rule`, and what was said before
+---@field rules? table<string, FogMark>
+---@field opened? string[]
+---@field unopened? integer files nobody had opened that it was about
+
+---How far something is that happens in the background.
+---@alias FogProgress { done: integer, total: integer|nil }
 
 ---@class FogProject
 ---@field root string
 ---@field flat boolean only the files directly in the root
 ---@field state FogState
 ---@field tx string|nil the announcement being written under
+---@field work table<'walk'|'read'|'bake'|'sweep'|'blame', FogProgress> what is going on right now
+---@field followed? { files: integer, whole: integer, cost: number } what the last `bake` came to
 local Project = {}
 Project.__index = Project
 
@@ -73,6 +92,28 @@ local function storage(root, flat)
     vim.fn.sha256(root):sub(1, 12),
     flat and '.flat' or ''
   )
+end
+
+---Whether a rule for `prefix` speaks for a path.
+---@param prefix string see `set_rule`
+---@param path string
+---@return boolean
+local function speaks(prefix, path)
+  return prefix == path or (prefix == '' or prefix:sub(-1) == '/') and vim.startswith(path, prefix)
+end
+
+---Hands out turns to the editor. There can be hundreds of thousands of files.
+---@return fun() breathe awaits when it has been busy for too long
+local function breather()
+  local last = uv.hrtime()
+  return function()
+    if uv.hrtime() - last > BREATH then
+      git.await(function(resume)
+        vim.defer_fn(resume, 1)
+      end)
+      last = uv.hrtime()
+    end
+  end
 end
 
 ---@param path string
@@ -139,7 +180,7 @@ function M.get(root, flat)
       root = root,
       flat = flat or false,
       dir = dir,
-      state = { rules = {}, opened = {}, foggy = {} },
+      state = { rules = {}, opened = {}, foggy = {}, acks = {} },
       index = shards.new(dir .. '/index', 64),
       records = shards.new(dir .. '/records', 256),
       timeline = timeline.new(dir .. '/timeline'),
@@ -150,6 +191,9 @@ function M.get(root, flat)
       open = {},
       blaming = {},
       own = {},
+      work = {},
+      -- Files per directory, next to the entries that were counted.
+      sizes = {},
       -- What the next event in the timeline has to tell.
       dirty = {},
       ruled = {},
@@ -176,7 +220,7 @@ function Project:reload()
       git.report(err)
     end
     self.stamp, self.counted = stamp, nil
-    self.state = vim.tbl_extend('keep', raw or {}, { rules = {}, opened = {}, foggy = {} })
+    self.state = vim.tbl_extend('keep', raw or {}, { rules = {}, opened = {}, foggy = {}, acks = {} })
   end
   self.records:refresh()
   if self.index:refresh() then
@@ -197,7 +241,7 @@ function Project:commit(kind, now, info)
     return
   end
   local event = vim.tbl_extend('force', { k = kind, t = now or os.time() }, info or {})
-  if kind ~= 'seen' and kind ~= 'edit' and kind ~= 'blame' then
+  if kind ~= 'seen' and kind ~= 'hide' and kind ~= 'edit' and kind ~= 'blame' then
     event.u = self:unopened().count
   end
   for rel in pairs(self.dirty) do
@@ -227,16 +271,14 @@ end
 ---@param rule FogMark|nil
 function Project:set_rule(prefix, rule)
   local rules, opened = self.state.rules, self.state.opened
-  if prefix == '' or prefix:sub(-1) == '/' then
-    for below in pairs(rules) do
-      rules[below] = not vim.startswith(below, prefix) and rules[below] or nil
-    end
+  for below in pairs(rules) do
+    rules[below] = (below == prefix or not speaks(prefix, below)) and rules[below] or nil
   end
   if rules[prefix] ~= rule then
     rules[prefix], self.ruled[prefix] = rule, true
   end
   for rel in pairs(rule and rule.s == align.KNOWN and opened or {}) do
-    opened[rel] = not vim.startswith(rel, prefix) and opened[rel] or nil
+    opened[rel] = not speaks(prefix, rel) and opened[rel] or nil
   end
   self.counted = nil
 end
@@ -311,6 +353,24 @@ local function parse(entries)
   return out
 end
 
+---How many files a directory has itself. Counting all of them takes a while, so
+---it is done once, where possible by the thread that listed them.
+---@param dir string
+---@param entries string
+---@return integer
+function Project:size(dir, entries)
+  local known = self.sizes[dir]
+  if not known or known[1] ~= entries then
+    local nulls, at = 0, entries:find('\0', 1, true)
+    while at do
+      nulls, at = nulls + 1, entries:find('\0', at + 1, true)
+    end
+    known = { entries, nulls / 2 }
+    self.sizes[dir] = known
+  end
+  return known[2]
+end
+
 ---What the last listing says about a file.
 ---@param rel string
 ---@return string|nil stamp
@@ -355,7 +415,7 @@ function Project:unopened()
   end
   local dirs, state = {}, self.state
   for dir, entries in self.index:each() do
-    local files = self:rule(dir).s == align.UNSEEN and select(2, entries:gsub('%z', '')) / 2 or 0
+    local files = self:rule(dir).s == align.UNSEEN and self:size(dir, entries) or 0
     dirs[dir] = files
   end
   -- Corrections for the files that are not what their directory says.
@@ -478,7 +538,7 @@ function Project:inherit()
   end
   self.records:unload()
   self:reload()
-  self.state.foggy = {}
+  self.state.foggy, self.state.acks = {}, {}
   return self.state.born ~= nil
 end
 
@@ -689,8 +749,10 @@ function Project:take(changes, now)
   self:commit()
   self.index:flush()
 
+  self.work.read = { done = 0, total = #read }
   pool.read(self.root, read, config.options.max_file_size, function(chunk, asked)
     self:reload()
+    self.work.read.done = self.work.read.done + #asked
     for _, rel in ipairs(asked) do
       local change, found = by_path[rel], chunk[rel]
       if found then
@@ -712,6 +774,7 @@ function Project:take(changes, now)
     self:commit()
     self.index:flush()
   end)
+  self.work.read = nil
 end
 
 ---Writes down what a round of changes amounts to, if anything.
@@ -879,20 +942,27 @@ function Project:run(scan)
         return change.path
       end, all))
     end
-    local started, listing = uv.hrtime(), {}
-    pool.walk(self.root, self.flat, function(dir, entries)
+    local started, listing, walk = uv.hrtime(), {}, { done = 0, total = self.state.files }
+    self.work.walk = walk
+    pool.walk(self.root, self.flat, function(dir, entries, files)
       if entries ~= '' or dir == '' then
         listing[dir] = entries ~= '' and entries or nil
+        walk.done = walk.done + files
+        self.sizes[dir] = { entries, files }
       end
     end)
+    self.work.walk, self.files = nil, walk.done
     self.scanned, self.scan_cost = uv.now(), (uv.hrtime() - started) / 1e6
     exclusive(function(now)
+      self.state.files = self.files
       if not self.state.surveyed then
+        local breathe = breather()
         for dir, entries in pairs(listing) do
           self.index:set(dir, entries)
+          breathe()
         end
+        self.index:flush(breathe)
         self.state.surveyed, self.first, self.counted = true, true, nil
-        self.index:flush()
         self:commit('visit', self.state.born, { c = self:unopened().count })
         return
       end
@@ -962,7 +1032,7 @@ function Project:sync(opts)
   git.spawn(function()
     changes = self:run(scan)
   end, function(ok, err)
-    self.busy = false
+    self.busy, self.work.walk, self.work.read = false, nil, nil
     if not ok then
       if self.last_error ~= err then
         git.report(err)
@@ -975,6 +1045,7 @@ function Project:sync(opts)
       end, changes))
       self:blame()
       self:bake()
+      self:sweep()
     end
     if opts.done then
       opts.done(ok, changes or {})
@@ -993,27 +1064,18 @@ function Project:bake()
   if self.baking or self.state.baked or not self.state.surveyed then
     return
   end
-  self.baking, self.bake_again = true, false
+  self.baking, self.bake_again, self.work.bake = true, false, { done = 0 }
   git.spawn(function()
     local tracked = self:tracked()
     self:reload()
     local limit, rules = config.options.max_file_size, self.state.rules
-    local last = uv.hrtime()
-    ---Gives the editor a turn. There can be hundreds of thousands of files.
-    local function breathe()
-      if uv.hrtime() - last > BREATH then
-        git.await(function(resume)
-          vim.defer_fn(resume, 1)
-        end)
-        last = uv.hrtime()
-      end
-    end
+    local started, breathe = uv.hrtime(), breather()
     local dirs = {}
     for dir, entries in self.index:each() do
       dirs[#dirs + 1] = { dir, entries }
     end
     -- What somebody wrote before what a tool put there, and shallow before deep.
-    local groups, deepest = {}, 0
+    local groups, deepest, all, read = {}, 0, 0, 0
     for _, entry in ipairs(dirs) do
       local dir, rule = entry[1], self:rule(entry[1])
       local depth = select(2, dir:gsub('/', ''))
@@ -1022,6 +1084,7 @@ function Project:bake()
         local rel = dir .. name
         if (rules[rel] or rule).s == align.KNOWN then
           local group = (tracked and not tracked[rel] and 1000 or 0) + math.min(depth, 999)
+          all = all + 1
           groups[group] = groups[group] or {}
           table.insert(groups[group], { rel, math.min(limit, tonumber(stamp:match('^%x+'), 16)) })
         end
@@ -1035,6 +1098,7 @@ function Project:bake()
         if budget < 0 then
           break
         end
+        read = read + 1
         if not self.records:get(file[1]) then
           local at = self.records:index(file[1])
           by_shard[at] = by_shard[at] or {}
@@ -1049,7 +1113,8 @@ function Project:bake()
       vim.list_extend(paths, shard)
     end
 
-    local waiting, count = {}, 0
+    local waiting, count, progress = {}, 0, { done = 0, total = #paths }
+    self.work.bake = progress
     local function flush()
       self:reload()
       for rel, found in pairs(waiting) do
@@ -1064,7 +1129,8 @@ function Project:bake()
       waiting, count = {}, 0
       self.records:flush()
     end
-    pool.read(self.root, paths, limit, function(chunk)
+    pool.read(self.root, paths, limit, function(chunk, asked)
+      progress.done = progress.done + #asked
       waiting, count = vim.tbl_extend('force', waiting, chunk), count + vim.tbl_count(chunk)
       if count >= BAKE_FLUSH then
         flush()
@@ -1075,9 +1141,9 @@ function Project:bake()
     self.state.baked = not self.bake_again
     self:commit()
     self.records:unload()
-    self.index:unload()
+    self.followed = { files = read, whole = all - read, cost = (uv.hrtime() - started) / 1e6 }
   end, function(ok, err)
-    self.baking = false
+    self.baking, self.work.bake = false, nil
     if not ok then
       git.report(err)
     elseif self.bake_again then
@@ -1137,7 +1203,11 @@ function Project:blame()
     end
   end
 
-  local results, running = {}, 0
+  if #queue == 0 then
+    return
+  end
+  local results, running, progress = {}, 0, self.work.blame or { done = 0, total = 0 }
+  self.work.blame, progress.total = progress, progress.total + #queue
   local function settle()
     self:reload()
     local changed = {}
@@ -1172,6 +1242,7 @@ function Project:blame()
     while #queue > 0 do
       local job = table.remove(queue, 1)
       results[job.rel] = { text = job.text, lines = self:blame_lines(job.rel, job.hunks) }
+      progress.done = progress.done + 1
       if vim.tbl_count(results) >= 25 then
         settle()
       end
@@ -1186,6 +1257,9 @@ function Project:blame()
         git.report(err)
       elseif running == 0 then
         settle()
+      end
+      if running == 0 and (not ok or progress.done == progress.total) then
+        self.work.blame = nil
       end
     end)
   end
@@ -1216,16 +1290,51 @@ function Project:marks(rel, text)
   return version.text == text and version.marks or align.resolve({ version }, text)
 end
 
----Moves lines forward: discovered, or acknowledged and out of the fog.
+---A moment for a new acknowledgement, different from that of any other.
+---@return number
+function Project:moment()
+  local state = self.state
+  state.acked = math.max(os.time(), state.acked and state.acked + 0.001 or 0)
+  return state.acked
+end
+
+---Makes an acknowledgement one that can be taken back. `commit` has to follow.
+---@param ack FogAck
+function Project:undoable(ack)
+  local acks = self.state.acks
+  acks[#acks + 1] = ack
+  if #acks > UNDOABLE then
+    table.remove(acks, 1)
+  end
+end
+
+---Right now, more exact than the marks need to be about anything else.
+---@return number
+function M.clock()
+  local seconds, micros = uv.gettimeofday()
+  return seconds + micros / 1e6
+end
+
+---What becomes of a discovered line that is to be explored again.
+---@return table fields for `align.with`
+local function hidden()
+  return { s = align.UNSEEN, d = false, u = M.clock() }
+end
+
+---Moves lines on: discovered, or acknowledged and out of the fog. Or back: what
+---was discovered is undiscovered again.
 ---Applies to every remembered version, so it holds across branches.
 ---@param rel string
 ---@param text string fingerprints the rows refer to
 ---@param rows table<integer, boolean>
----@param state integer `align.SEEN` or `align.KNOWN`
+---@param state integer
 ---@return boolean changed
 function Project:advance(rel, text, rows, state)
   self:reload()
-  local record, now = self:record(rel), os.time()
+  local record, now = self:record(rel), state == align.KNOWN and self:moment() or os.time()
+  local fields = state == align.SEEN and { s = state, d = now, u = false }
+    or state == align.KNOWN and { s = state, k = now }
+    or hidden()
   local lines, moved = 0, {}
   for i, version in ipairs(record and record.versions or {}) do
     local map = {}
@@ -1237,8 +1346,7 @@ function Project:advance(rel, text, rows, state)
     for l, from in pairs(map) do
       local mark = rows[l] and version.marks[from]
       if mark and mark.s ~= align.KNOWN and mark.s ~= state then
-        moved[mark] = moved[mark]
-          or align.with(mark, state == align.SEEN and { s = state, d = now } or { s = state, k = now })
+        moved[mark] = moved[mark] or align.with(mark, fields)
         version.marks[from] = moved[mark]
         lines = lines + (i == #record.versions and 1 or 0)
       end
@@ -1246,7 +1354,10 @@ function Project:advance(rel, text, rows, state)
   end
   if next(moved) then
     self:put(rel, record)
-    self:commit(state == align.SEEN and 'seen' or 'ack', now, { c = 1, l = lines })
+    if state == align.KNOWN then
+      self:undoable({ t = now, files = { rel } })
+    end
+    self:commit(({ [align.SEEN] = 'seen', [align.KNOWN] = 'ack' })[state] or 'hide', now, { c = 1, l = lines })
     self:notify({ rel })
   end
   return next(moved) ~= nil
@@ -1273,13 +1384,28 @@ function Project:acknowledge_lines(rel, hunk, unseen)
   return size, 0
 end
 
+---Undiscovers one hunk as it is on disk.
+---@param rel string
+---@param hunk FogHunk
+function Project:undiscover_lines(rel, hunk)
+  local version, rows = self:latest(rel), {}
+  for l = hunk.first, hunk.last do
+    rows[l] = true
+  end
+  if version then
+    self:advance(rel, version.text, rows, align.UNSEEN)
+  end
+end
+
 ---Acknowledges whole files. The files it counts are those nobody opened.
 ---@param under string|nil a file, a directory, or nil for the project
 ---@param unseen boolean also what was never on screen
 ---@return { lines: integer, files: integer, left_lines: integer, left_files: integer }
 function Project:acknowledge(under, unseen)
+  git.clock()
   self:reload()
-  local out, now = { lines = 0, files = 0, left_lines = 0, left_files = 0 }, os.time()
+  local out, now = { lines = 0, files = 0, left_lines = 0, left_files = 0 }, self:moment()
+  local ack = { t = now }
   local function covers(rel)
     return not under or rel == under or vim.startswith(rel, under .. '/')
   end
@@ -1320,6 +1446,13 @@ function Project:acknowledge(under, unseen)
   end
   if unseen and (unopened > 0 or not under and out.lines > 0) then
     local prefix = under and under .. (listed and '' or '/') or ''
+    ack.prefix, ack.rules, ack.opened = prefix, {}, {}
+    for path, rule in pairs(self.state.rules) do
+      ack.rules[path] = speaks(prefix, path) and rule or nil
+    end
+    for rel in pairs(self.state.opened) do
+      ack.opened[#ack.opened + 1] = speaks(prefix, rel) and rel or nil
+    end
     self:set_rule(prefix, { s = align.KNOWN, n = self:rule(prefix).n, k = now })
     -- What is on screen of them goes by the new rule.
     for rel, record in pairs(self.virtual) do
@@ -1334,11 +1467,202 @@ function Project:acknowledge(under, unseen)
   end
 
   if out.lines + out.files > 0 then
+    ack.files, ack.unopened = vim.tbl_keys(touched), out.files
+    self:undoable(ack)
     self:commit('ack', now, { c = vim.tbl_count(touched) + out.files, l = out.lines })
     self:notify(vim.list_extend(vim.tbl_keys(touched), vim.tbl_keys(self.open)))
     self:bake()
   end
+  git.held()
   return out
+end
+
+---Undiscovers whatever was discovered but not acknowledged.
+---@param under string|nil a file, a directory, or nil for the project
+---@return integer lines
+---@return integer files
+function Project:undiscover(under)
+  self:reload()
+  local lines, changed, fields = 0, {}, hidden()
+  for rel in pairs(vim.deepcopy(self.state.foggy)) do
+    local record, moved = (not under or inside(rel, under)) and self:record(rel), {}
+    for i, version in ipairs(record and record.versions or {}) do
+      for l, mark in pairs(version.marks) do
+        if mark.s == align.SEEN then
+          moved[mark] = moved[mark] or align.with(mark, fields)
+          version.marks[l] = moved[mark]
+          lines = lines + (i == #record.versions and 1 or 0)
+        end
+      end
+    end
+    if next(moved) then
+      self:put(rel, record)
+      changed[#changed + 1] = rel
+    end
+  end
+  if #changed > 0 then
+    self:commit('hide', os.time(), { c = #changed, l = lines })
+    self:notify(changed)
+  end
+  return lines, #changed
+end
+
+---Takes an acknowledgement back in one file. `commit` has to follow.
+---@param rel string
+---@param time number which one
+---@param touched boolean whether it was lines that were acknowledged, not the file unopened
+---@return integer lines
+function Project:unacknowledge(rel, time, touched)
+  local record, rule, opened = self:record(rel), self:rule(rel), self.state.opened
+  if not record then
+    return 0
+  elseif not self.records:get(rel) then
+    for l in pairs(record.versions[1].marks) do
+      record.versions[1].marks[l] = rule
+    end
+    return 0
+  end
+  local lines, moved = 0, {}
+  for i, version in ipairs(record.versions) do
+    for l, mark in pairs(version.marks) do
+      if mark.k == time then
+        moved[mark] = moved[mark]
+          or not touched and rule.s == align.KNOWN and rule
+          or align.with(mark, { s = mark.d and align.SEEN or align.UNSEEN, k = false })
+        version.marks[l] = moved[mark]
+        lines = lines + (i == #record.versions and 1 or 0)
+      end
+    end
+  end
+  if not next(moved) then
+    opened[rel] = rule.s == align.UNSEEN or nil
+    return 0
+  end
+  local version = record.versions[#record.versions]
+  local explored = touched or opened[rel] or rule.s == align.KNOWN
+  for _, mark in pairs(explored and {} or version.marks) do
+    explored = explored or mark.s ~= align.UNSEEN
+  end
+  if explored then
+    self:put(rel, record)
+    return lines
+  end
+  -- Remembered only for having been acknowledged: nobody ever opened it.
+  self.records:set(rel, nil)
+  if self.state.foggy[rel] then
+    self.state.foggy[rel], self.dirty[rel] = nil, true
+  end
+  if self.open[rel] then
+    for l in pairs(version.marks) do
+      version.marks[l] = rule
+    end
+    self.virtual[rel] = { versions = { version } }
+  end
+  self.counted = nil
+  return 0
+end
+
+---Takes the last acknowledgement back. Lines are again what they were before
+---it, wherever they are by now.
+---@return { t: number, lines: integer, files: integer, left: integer }|nil result nil when there is none
+function Project:undo()
+  git.clock()
+  self:reload()
+  local state = self.state
+  local ack = table.remove(state.acks)
+  if not ack then
+    return nil
+  end
+  local out, changed = { t = ack.t, lines = 0, files = ack.unopened or 0, left = #state.acks }, {}
+  if ack.prefix then
+    local rules = state.rules
+    if rules[ack.prefix] and rules[ack.prefix].k == ack.t then
+      rules[ack.prefix] = nil
+    end
+    for path, rule in pairs(ack.rules) do
+      rules[path] = rules[path] or rule
+    end
+    for _, rel in ipairs(ack.opened) do
+      state.opened[rel] = self.records:get(rel) and true or nil
+    end
+    -- What changed since is a place of its own, whoever opened it.
+    for rel in pairs(state.foggy) do
+      state.opened[rel] = speaks(ack.prefix, rel) and self:rule(rel).s == align.UNSEEN or state.opened[rel]
+    end
+    for path in pairs(rules) do
+      self.ruled[path] = speaks(ack.prefix, path) or self.ruled[path]
+    end
+    self.ruled[ack.prefix], self.counted = true, nil
+    state.sweep = state.sweep or {}
+    table.insert(state.sweep, { t = ack.t, prefix = ack.prefix })
+  end
+  for _, rel in ipairs(ack.files) do
+    out.lines, changed[rel] = out.lines + self:unacknowledge(rel, ack.t, true), true
+  end
+  for rel in pairs(ack.prefix and self.open or {}) do
+    if not changed[rel] and speaks(ack.prefix, rel) then
+      self:unacknowledge(rel, ack.t, false)
+      changed[rel] = true
+    end
+  end
+  self:commit('undo', os.time(), { c = #ack.files + out.files, l = out.lines })
+  self:notify(vim.tbl_keys(changed))
+  self:sweep()
+  git.held()
+  return out
+end
+
+---Takes back what `bake` remembered for acknowledgements that were undone, in
+---the background.
+function Project:sweep()
+  if self.sweeping or not (self.state.sweep and self.state.sweep[1]) then
+    return
+  end
+  self.sweeping = true
+  git.spawn(function()
+    local breathe, count = breather(), self.records.count
+    while self.state.sweep and self.state.sweep[1] do
+      local job = self.state.sweep[1]
+      self.work.sweep = { done = 0, total = count }
+      for shard = 0, count - 1 do
+        self:reload()
+        local opened, reopened = self.state.opened, false
+        for rel, item in pairs(self.records:load(shard).items) do
+          if speaks(job.prefix, rel) then
+            local hit = vim.iter(item.v):any(function(v)
+              return align.acknowledged_at(v[2], job.t)
+            end)
+            if hit then
+              local was = opened[rel]
+              self:unacknowledge(rel, job.t, false)
+              reopened = reopened or opened[rel] ~= was
+            elseif not opened[rel] and self:rule(rel).s == align.UNSEEN then
+              opened[rel], reopened = true, true
+            end
+          end
+        end
+        if reopened or next(self.dirty) then
+          self:commit()
+        end
+        self.records:flush()
+        self.work.sweep.done = shard + 1
+        breathe()
+      end
+      self:reload()
+      self.state.sweep = vim.tbl_filter(function(other)
+        return other.t ~= job.t
+      end, self.state.sweep or {})
+      self:commit(next(self.dirty) and 'edit' or nil)
+    end
+    self.records:unload()
+    self:load_open()
+  end, function(ok, err)
+    self.sweeping, self.work.sweep = false, nil
+    if not ok then
+      git.report(err)
+    end
+    self:notify(vim.tbl_keys(self.open))
+  end)
 end
 
 ---Takes back an announcement: what was written under it is known after all.
@@ -1421,6 +1745,7 @@ function Project:cover(rev)
   end
   self.records:clear()
   self.virtual, self.state.opened, self.state.foggy = {}, {}, {}
+  self.state.acks, self.state.sweep = {}, nil
   self:set_rule('', rev and { s = align.KNOWN } or { s = align.UNSEEN, n = now })
   self.state.baked, self.bake_again = not rev, rev ~= nil
   local files, ranges = 0, 0

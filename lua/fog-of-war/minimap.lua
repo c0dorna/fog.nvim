@@ -346,7 +346,7 @@ local function render_map()
     unopened.count > 0 and (' %d unopened'):format(unopened.count) or '',
     writing and ' writing' or ''
   )
-  return lines, rows, spans, title, ' a A ack  < earlier  t timeline  q close '
+  return lines, rows, spans, title, ' a ack  u undo  < earlier  t timeline  q close '
 end
 
 function M.render()
@@ -517,6 +517,17 @@ local function acknowledge(unseen)
   end
 end
 
+local function undiscover()
+  local node = current()
+  if not node or open.mode ~= 'now' or node.never then
+    return
+  elseif node.hunk then
+    open.project:undiscover_lines(node.path, node.hunk)
+  else
+    open.project:undiscover(node.path)
+  end
+end
+
 ---@param project FogProject
 ---@param mode? 'now'|'timeline'
 function M.open(project, mode)
@@ -549,6 +560,10 @@ function M.open(project, mode)
     A = function()
       acknowledge(true)
     end,
+    u = function()
+      require('fog-of-war').undo()
+    end,
+    U = undiscover,
     r = function()
       project:sync()
     end,
@@ -581,6 +596,11 @@ function M.open(project, mode)
       api.nvim_win_set_cursor(win, { i, 0 })
     end
   end
+end
+
+---@return FogProject|nil project the one on display
+function M.project()
+  return open and api.nvim_win_is_valid(open.win) and open.project or nil
 end
 
 ---@param project FogProject

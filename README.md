@@ -23,8 +23,8 @@ git.
 
 Neovim 0.10+. Git is optional and adds authors and commits.
 [iris.nvim](https://github.com/paulo-granthon/iris.nvim) is optional too: with
-it the fog is mist that drifts and tears open when you discover a line, without
-it a plain tint. With [lazy.nvim](https://github.com/folke/lazy.nvim):
+it the fog is mist that drifts, and burns away from the cursor outwards when you
+discover lines, without it a plain tint. With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
@@ -95,13 +95,16 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog ack` | Acknowledge the block under the cursor, or the selected lines |
 | `:Fog ack file` / `:Fog ack all` | Acknowledge what you have seen in the file or project |
 | `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines and unopened files included |
-| `:Fog status` | Explain the line under the cursor, or the selected lines: state, when it was found, discovered and acknowledged, author, commit, what is left |
+| `:Fog undo` | Take the last acknowledgement back, again for the one before it |
+| `:Fog undiscover` | Take the discovery of this block or the selected lines back. Add `file` or `all` for more |
+| `:Fog status` | Explain the line under the cursor, or the selected lines: state, when it was found, discovered and acknowledged, author, commit, what is left. Also shows live what the plugin is doing |
 | `:Fog timeline` | Browse how the map looked at any moment |
 | `:Fog begin` ... `:Fog commit` | Announce that what you save in between is new to discover |
 | `:Fog rollback` | Cancel the announcement: what you saved since `begin` is known |
 | `:Fog cover all` / `:Fog cover <rev>` | Start over: put the fog back over everything, or over what changed since `rev`. Asks first |
 | `:Fog sync` | Look for changes now and report them in one line |
 | `:Fog enable` / `disable` / `toggle` | Master switch |
+| `:Fog reload` / `:Fog! reload` | Load the plugin again after an update, here or in every open Neovim |
 | `:Fog help [command]` | Show every command, or explain one |
 
 **A project you already know** starts covered like any other. `:Fog! ack all`
@@ -115,6 +118,11 @@ discovered by being on your screen meanwhile. `:Fog rollback` changes your mind.
 Outside Neovim the same announcement is `fog begin` and `fog commit`, from
 `bin/fog`. That one makes Neovim follow the files closely; it never marks your
 own saves.
+
+**Changed your mind?** `:Fog undo` makes lines what they were before they were
+acknowledged, even if the file has changed since. `:Fog undiscover` puts the fog
+back over what you discovered, and it stays while you look at it: only the next
+time you open the file does looking count again.
 
 ### Timeline
 
@@ -133,6 +141,8 @@ nobody ever opened are counted per directory and listed once unfolded.
 | `o`, `<Tab>` | Fold or unfold |
 | `a` | Acknowledge what was seen below this node |
 | `A` | Acknowledge everything below this node |
+| `u` | Take the last acknowledgement back |
+| `U` | Undiscover what was discovered below this node |
 | `r` | Sync |
 | `<`, `>` | The map one step earlier or later |
 | `[`, `]` | The map one batch earlier or later |
@@ -147,7 +157,7 @@ These are the defaults.
 require('fog-of-war').setup({
   enabled = true,
   delay = 1200,                            -- ms on screen before a line is discovered
-  animation = { fps = 12, fade = 700 },    -- only with iris.nvim, fps = 0 holds it still
+  animation = { fps = 12, fade = 1000 },   -- only with iris.nvim, fps = 0 holds it still
   signs = { undiscovered = '▓', discovered = '░', priority = 20 },
 
   color = '#e0af68',                       -- you, and anything not committed yet

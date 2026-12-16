@@ -41,8 +41,10 @@ and commits. Binary, empty and very large files count as a single place.
                           [range]: their state, when they were found,
                           discovered and acknowledged, who wrote them and in
                           which commit, the block they belong to, how much is
-                          left and what to do next. Run it again to move into
-                          the window, `q` closes it.
+                          left and what to do next. Below that, what the
+                          plugin is doing in the background. All of it is kept
+                          up to date while the window is open. Run it again to
+                          move into the window, `q` closes it.
 
 :[range]Fog[!] ack [scope]                                           *:Fog-ack*
                           Acknowledge lines. With [range], those lines.
@@ -52,6 +54,17 @@ and commits. Binary, empty and very large files count as a single place.
                             all    what was discovered in the project
                           [!] includes undiscovered lines in file and all,
                           and files nobody opened.
+
+:Fog undo                                                           *:Fog-undo*
+                          Take the last acknowledgement back. Its lines are
+                          again what they were before it. Repeat for the ones
+                          before, up to fifty. Not possible past a `cover`.
+
+:[range]Fog undiscover [scope]                                *:Fog-undiscover*
+                          Take discoveries back, with [range] and [scope] as
+                          for |:Fog-ack|. The lines stay undiscovered while the
+                          file is on screen, until it is opened the next time:
+                          after it was on no window, or with |:edit|.
 
 :Fog timeline                                                   *:Fog-timeline*
                           Browse the history of the map. Everything between
@@ -85,6 +98,10 @@ and commits. Binary, empty and very large files count as a single place.
 :Fog disable              undiscovered once it is on again.
 :Fog toggle
 
+:Fog[!] reload            Load the plugin again after an update, without a
+                          restart. [!] does so in every open Neovim.
+                                                                  *:Fog-reload*
+
 :Fog help [command]       Show every command, or explain one, in a split that
                           `q` closes.                                *:Fog-help*
 
@@ -95,6 +112,8 @@ and commits. Binary, empty and very large files count as a single place.
   o  <Tab>     Fold or unfold
   a            Acknowledge what was discovered below this node
   A            Acknowledge everything below this node
+  u            Take the last acknowledgement back
+  U            Undiscover what was discovered below this node
   r            Sync
   <  >         The map one step of the timeline earlier or later
   [  ]         The map one batch earlier or later
@@ -111,7 +130,7 @@ Passed to `require('fog-of-war').setup()`.
                         Default 1200. Scrolling starts the wait again.
   animation.fps         Frames per second of moving fog, 0 holds it still.
                         Default 12. Only with iris.nvim, like the next one.
-  animation.fade        Milliseconds the fog takes to clear. Default 700.
+  animation.fade        Milliseconds the fog takes to clear. Default 1000.
   signs.undiscovered    Default "▓".
   signs.discovered      Default "░".
   signs.priority        Default 20, above diagnostics.
@@ -152,12 +171,16 @@ so. Content written without an announcement is found too, only later.
   status(opts)          opts: `range` { first, last }. Defaults to the
                         visual selection, then to the cursor line.
   ack(scope, opts)      opts: `unseen` boolean, `range` { first, last }
+  undo()                Take the last acknowledgement back
+  undiscover(scope, opts)
+                        opts: `range` { first, last }
   begin()  commit()  rollback()
   timeline()            Open the minimap on the timeline
   cover(target, opts)   target: 'all' or a revision. opts: `force` boolean,
                         does not ask
   sync()                Look for changes, quietly
   survey()              Look for changes and report them
+  reload(everywhere)    Load the plugin again, boolean for every open Neovim
   cli()                 Absolute path of `bin/fog`
 
  vim:tw=78:ts=8:ft=help:norl:

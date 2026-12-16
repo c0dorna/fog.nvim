@@ -33,20 +33,39 @@ local function highlight(buf, lines)
 end
 
 ---A small float at the cursor. It closes once the cursor moves; asking for the
----same thing again moves into it, unless the answer has changed since.
+---same thing again moves into it.
 ---@param title string
 ---@param lines FogText
----@return integer buf
 ---@return integer win
 function M.show(title, lines)
-  local text = plain(lines)
-  local buf, win = vim.lsp.util.open_floating_preview(text, '', {
+  local buf, win = vim.lsp.util.open_floating_preview(plain(lines), '', {
     border = config.options.minimap.border,
     title = ' ' .. title .. ' ',
-    focus_id = 'fog-of-war-' .. vim.fn.sha256(table.concat(text, '\n')),
+    focus_id = 'fog-of-war-' .. title,
   })
   highlight(buf, lines)
-  return buf, win
+  return win
+end
+
+---Puts something else into a float that is open. It never gets narrower, so it
+---does not twitch while numbers change.
+---@param win integer
+---@param lines FogText
+function M.update(win, lines)
+  local buf, text, width = vim.api.nvim_win_get_buf(win), plain(lines), vim.api.nvim_win_get_width(win)
+  if vim.deep_equal(text, vim.api.nvim_buf_get_lines(buf, 0, -1, false)) then
+    return
+  end
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, text)
+  vim.bo[buf].modifiable = false
+  highlight(buf, lines)
+  for _, line in ipairs(text) do
+    width = math.max(width, math.min(vim.fn.strdisplaywidth(line), vim.o.columns - 4))
+  end
+  vim.api.nvim_win_set_config(win, { width = width })
+  local height = math.min(vim.api.nvim_win_text_height(win, {}).all, vim.o.lines - 4)
+  vim.api.nvim_win_set_config(win, { height = height })
 end
 
 ---A buffer in a split that stays until it is closed, `q` included. The next

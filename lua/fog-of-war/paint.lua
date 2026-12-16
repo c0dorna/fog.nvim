@@ -12,8 +12,11 @@ local TINT = 0.16
 -- Cells are sampled as if every window had this size, so the fog does not jump
 -- when a window is resized.
 local WIDTH, HEIGHT = 120, 40
--- Colours closer than this share a group. Neovim has room for 20000 of them.
-local GRAIN = 3
+-- Colours closer than this share a group. Neovim has room for 20000 of them, and
+-- what is gone in a moment needs fewer.
+local GRAIN, COARSE = 3, 8
+-- Steps between text in its own colour and text fully lit.
+local LEVELS = 6
 
 ---@type table<string, { line: string, sign: string, seen: string }>
 local defined = {}
@@ -21,6 +24,8 @@ local defined = {}
 local effects = {}
 ---@type table<integer, string>
 local cells = {}
+---@type table<string, string>
+local inks = {}
 ---@type FogRgb|nil the background cells are mixed from
 local ground
 
@@ -118,19 +123,17 @@ function M.moves(key)
     end)
 end
 
----The highlight of one cell of fog.
+---The colour of one cell of fog.
 ---@param key string|nil
 ---@param row integer 1-based
 ---@param col integer 1-based
 ---@param time number milliseconds
----@param strength number 1 for full fog, 0 for none of it
 ---@param wide? boolean the cell stretches to the end of the line, where a single spark would fill it
----@return string group
-function M.cell(key, row, col, time, strength, wide)
+---@return FogRgb
+function M.sample(key, row, col, time, wide)
   local iris = require('iris.color')
   ground = ground or color.parse(M.background())
-  local base = ground
-  local sample = { color = base, row = row, col = col, width = WIDTH, height = HEIGHT }
+  local sample = { color = ground, row = row, col = col, width = WIDTH, height = HEIGHT }
   for _, effect in ipairs(M.effects(key) or {}) do
     local out = not (wide and effect.kind == 'point') and effect.fn(sample, { time = time, phase = 0 })
     if out and effect.kind == 'recolor' then
@@ -139,9 +142,31 @@ function M.cell(key, row, col, time, strength, wide)
       sample.color = iris.blend(sample.color, out, effect.blend, effect.alpha)
     end
   end
-  local rgb = color.mix(base, sample.color, strength)
+  return sample.color
+end
+
+---What something lit by a contributor's fog looks like at its brightest.
+---@param key string|nil
+---@return FogRgb
+local function bright(key)
+  local dark = ground.r + ground.g + ground.b < 384
+  return color.mix(color.parse(authors.color(key)), color.parse(dark and '#ffffff' or '#000000'), dark and 0.35 or 0.2)
+end
+
+---The highlight of one cell of fog.
+---@param key string|nil
+---@param rgb FogRgb what `sample` gave for it
+---@param strength? number 1 for full fog, 0 for none of it
+---@param glow? number 0..1
+---@return string group
+function M.cell(key, rgb, strength, glow)
+  local grain = GRAIN
+  if strength then
+    grain = COARSE
+    rgb = color.mix(color.mix(ground, rgb, strength), bright(key), glow * 0.45)
+  end
   local function coarse(value)
-    return math.min(255, math.floor(value / GRAIN + 0.5) * GRAIN)
+    return math.min(255, math.floor(value / grain + 0.5) * grain)
   end
   local id = coarse(rgb.r) * 65536 + coarse(rgb.g) * 256 + coarse(rgb.b)
   if not cells[id] then
@@ -149,6 +174,28 @@ function M.cell(key, row, col, time, strength, wide)
     vim.api.nvim_set_hl(0, cells[id], { bg = id })
   end
   return cells[id]
+end
+
+---The highlight of text lit by fog that is clearing.
+---@param key string|nil
+---@param light number 0..1
+---@return string|nil group nil for text in its own colour
+function M.ink(key, light)
+  local level = math.min(LEVELS, math.ceil(light * LEVELS - 0.5))
+  if level <= 0 then
+    return nil
+  end
+  key = authors.visible(key)
+  local id = level .. key
+  if not inks[id] then
+    ground = ground or color.parse(M.background())
+    local normal = vim.api.nvim_get_hl(0, { name = 'Normal', link = false }).fg
+    local rest =
+      color.parse(normal and ('#%06x'):format(normal) or vim.o.background == 'light' and '#303030' or '#d0d0d0')
+    inks[id] = ('FogInk%d%s'):format(level, vim.fn.sha256(key):sub(1, 10))
+    vim.api.nvim_set_hl(0, inks[id], { fg = color.format(color.mix(rest, bright(key), level / LEVELS)) })
+  end
+  return inks[id]
 end
 
 ---Sign text and highlight for a state.
@@ -166,7 +213,7 @@ end
 
 ---Forgets every group, so the next use derives it from the current colours.
 function M.reset()
-  defined, effects, cells, ground = {}, {}, {}, nil
+  defined, effects, cells, inks, ground = {}, {}, {}, {}, nil
 end
 
 return M

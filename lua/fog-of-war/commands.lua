@@ -27,6 +27,8 @@ M.list = {
       '  o, <Tab>    fold or unfold',
       '  a           acknowledge what was seen below this node',
       '  A           acknowledge everything below this node',
+      '  u           take the last acknowledgement back',
+      '  U           undiscover what was discovered below this node',
       '  r           sync',
       '  <, >        the map as it was one step earlier or later',
       '  t           the timeline, see :Fog help timeline',
@@ -70,6 +72,12 @@ M.list = {
       'Times are missing where there is nothing to tell: for what was on screen',
       'before this was installed, or taken as known by :Fog cover.',
       '',
+      'Below that, what the plugin is doing, up to date for as long as the window is',
+      'open: files opened out of all, the last look for changes, reading changed',
+      'files, reading acknowledged files to follow them by line, looking up authors,',
+      'and the longest Neovim ever had to wait for any of it.',
+      'Where there is no file, only that and what is left.',
+      '',
       'Run it again to move into the window, q closes it.',
     },
     run = function(_, opts)
@@ -90,10 +98,48 @@ M.list = {
       'that were never opened.',
       '',
       'Every acknowledgement ends a batch, see :Fog help timeline.',
+      ':Fog undo takes the last one back.',
     },
     complete = { 'hunk', 'file', 'all' },
     run = function(args, opts)
       fog().ack(args[1], { unseen = opts.bang, range = opts.range > 0 and { opts.line1, opts.line2 } or nil })
+    end,
+  },
+  {
+    name = 'undo',
+    usage = ':Fog undo',
+    brief = 'Take the last acknowledgement back',
+    detail = {
+      'Its lines are discovered or undiscovered again, as they were before it, and',
+      'files that were never opened count as such again. Lines are found even if',
+      'the file has changed since. Run it again for the acknowledgement before, up',
+      'to fifty of them. The batch it ended is open again.',
+      '',
+      ':Fog cover throws away what there is to take back.',
+    },
+    run = function()
+      fog().undo()
+    end,
+  },
+  {
+    name = 'undiscover',
+    usage = ':[range]Fog undiscover [hunk|file|all]',
+    brief = 'Take discoveries back, until the file is opened again',
+    detail = {
+      '  hunk    the block under the cursor (default)',
+      '  file    what you have discovered in this file',
+      '  all     what you have discovered in the project',
+      '',
+      'With a range or a selection, exactly those lines. They are undiscovered',
+      'again, and stay so while the file is on screen. Once you open it the next',
+      'time, looking at them discovers them as usual. Coming back to a file that',
+      'was on no window counts as opening it, and so does :edit.',
+      '',
+      'Only for what is not acknowledged yet. For the rest there is :Fog undo.',
+    },
+    complete = { 'hunk', 'file', 'all' },
+    run = function(args, opts)
+      fog().undiscover(args[1], { range = opts.range > 0 and { opts.line1, opts.line2 } or nil })
     end,
   },
   {
@@ -228,6 +274,19 @@ M.list = {
     detail = { 'See :Fog help enable and :Fog help disable.' },
     run = function()
       fog().toggle()
+    end,
+  },
+  {
+    name = 'reload',
+    usage = ':Fog[!] reload',
+    brief = 'Load the plugin again after an update, without a restart',
+    detail = {
+      'With ! in every Neovim of yours that is open. An announcement goes on, and',
+      'unsaved text stays yours. When the new version does not load, the old one',
+      'goes on.',
+    },
+    run = function(_, opts)
+      fog().reload(opts.bang)
     end,
   },
   {

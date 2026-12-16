@@ -12,6 +12,9 @@ local SOURCE = debug.getinfo(1, 'S').source:sub(2):gsub('pool%.lua$', 'worker.lu
 local THREADS = 4
 local LIST_CHUNK, READ_CHUNK = 64, 50
 
+-- Threads outlive a reload of the plugin, so they are told which one they need.
+local VERSION = store.stamp(SOURCE) or ''
+
 local work, pending, ids = nil, {}, 0
 
 ---@param name string a function of `worker`
@@ -19,10 +22,12 @@ local work, pending, ids = nil, {}, 0
 ---@param done fun(ok: boolean, result: any)
 local function queue(name, args, done)
   work = work
-    or uv.new_work(function(source, id, job, packed)
-      -- luacheck: globals fog_worker
+    or uv.new_work(function(source, version, id, job, packed)
+      -- luacheck: globals fog_worker fog_worker_version
       local ok, result = pcall(function()
-        fog_worker = fog_worker or dofile(source)
+        if fog_worker_version ~= version then
+          fog_worker, fog_worker_version = dofile(source), version
+        end
         return vim.mpack.encode(fog_worker[job](unpack(vim.mpack.decode(packed))))
       end)
       return id, ok, result
@@ -35,7 +40,7 @@ local function queue(name, args, done)
     end)
   ids = ids + 1
   pending[ids] = done
-  work:queue(SOURCE, ids, name, vim.mpack.encode(args))
+  work:queue(SOURCE, VERSION, ids, name, vim.mpack.encode(args))
 end
 
 ---Awaits every job of a list that may grow while it is worked on.
@@ -52,7 +57,9 @@ local function run(name, jobs, each)
         queue(name, job, function(ok, result)
           running = running - 1
           if ok then
+            git.clock()
             ok, result = xpcall(each, debug.traceback, result, job)
+            git.held()
           end
           failure = failure or (not ok and result) or nil
           pump()
@@ -72,13 +79,13 @@ end
 ---Awaits a listing of everything below a directory.
 ---@param root string
 ---@param flat boolean only the directory itself
----@param each fun(dir: string, entries: string)
+---@param each fun(dir: string, entries: string, files: integer)
 function M.walk(root, flat, each)
   local jobs = { { root, { '' }, flat } }
   run('list', jobs, function(result)
     local found = {}
     for dir, entry in pairs(result) do
-      each(dir, entry[1])
+      each(dir, entry[1], entry[3])
       vim.list_extend(found, entry[2])
     end
     for start = 1, #found, LIST_CHUNK do

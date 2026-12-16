@@ -17,7 +17,8 @@ M.KNOWN, M.UNSEEN, M.SEEN = 0, 1, 2
 ---@field k? integer when it was acknowledged
 ---@field w? integer when it was written in this editor
 ---@field t? string the announcement it was written under
-local FIELDS = { 's', 'a', 'n', 'd', 'k', 'w', 't' }
+---@field u? number when its discovery was taken back
+local FIELDS = { 's', 'a', 'n', 'd', 'k', 'w', 't', 'u' }
 
 local diff = vim.text and vim.text.diff or vim.diff
 
@@ -214,10 +215,27 @@ end
 
 ---A copy of a mark with some fields changed.
 ---@param mark FogMark
----@param fields table
+---@param fields table false removes one
 ---@return FogMark
 function M.with(mark, fields)
-  return vim.tbl_extend('force', mark, fields)
+  local out = vim.tbl_extend('force', mark, fields)
+  for field, value in pairs(fields) do
+    out[field] = value or nil
+  end
+  return out
+end
+
+---Whether anything in `encode`d marks was acknowledged at a given time.
+---@param runs table[]
+---@param time number
+---@return boolean
+function M.acknowledged_at(runs, time)
+  for _, run in ipairs(runs) do
+    if run[7] == time then
+      return true
+    end
+  end
+  return false
 end
 
 return M
