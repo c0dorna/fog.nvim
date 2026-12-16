@@ -302,6 +302,34 @@ describe('editor', function()
     assert.equal(4, #modules)
   end)
 
+  it('only tells a Neovim of this user to reload', function()
+    start()
+    local private, shared = vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.mkdir(private)
+    vim.fn.mkdir(shared)
+    vim.uv.fs_chmod(private, 448)
+    vim.uv.fs_chmod(shared, 511)
+    h.write(private .. '/file', { 'no socket' })
+    local ours = vim.fn.serverstart(private .. '/ours')
+    local planted = vim.fn.serverstart(shared .. '/planted')
+    local serverlist, sockconnect, asked = vim.fn.serverlist, vim.fn.sockconnect, {}
+    vim.fn.serverlist = function()
+      return { ours, planted, private .. '/file', private .. '/gone' }
+    end
+    vim.fn.sockconnect = function(_, server)
+      table.insert(asked, server)
+      return 0
+    end
+    local ok, err = pcall(fog.reload, true)
+    vim.fn.serverlist, vim.fn.sockconnect = serverlist, sockconnect
+    vim.fn.serverstop(ours)
+    vim.fn.serverstop(planted)
+    fog, project = require('fog-of-war'), require('fog-of-war.project')
+    view, paint = require('fog-of-war.view'), require('fog-of-war.paint')
+    assert(ok, err)
+    assert.same({ ours }, asked)
+  end)
+
   it('fogs what was saved while it was off', function()
     start()
     vim.cmd.edit('a.txt')
