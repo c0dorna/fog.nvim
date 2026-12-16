@@ -19,8 +19,56 @@ describe('project', function()
     h.sync(p)
   end)
 
-  it('takes what is there on first contact as known', function()
+  it('takes everything there on first contact as undiscovered, except what was saved here', function()
+    vim.fn.delete(config.options.data, 'rf')
+    p = reopen()
+    p:observe('a.txt', 'write', { '1', '2', 'me', '3', '4', '5' }, { '1', '2', '3', '4', '5' })
+    h.write(root .. '/a.txt', { '1', '2', 'me', '3', '4', '5' })
+    h.sync(p, true)
+    assert.equal('11.111', h.states(p, 'a.txt', 6))
+    assert.equal('1', h.states(p, 'lib/b.txt', 1))
+    assert.equal(3, #p:fog())
+    p:acknowledge(nil, true)
+    h.sync(p)
     assert.same({}, p:fog())
+  end)
+
+  it('counts what a sync found, apart from what was there already', function()
+    local function survey()
+      local changes
+      p:sync({
+        done = function(_, found)
+          changes = found
+        end,
+      })
+      h.wait(function()
+        return changes
+      end)
+      return changes
+    end
+    h.write(root .. '/a.txt', { 'x', '1', '2', 'y', '3', '4', '5' })
+    assert.same({ 2, 1 }, { survey()[1].ranges, #p:fog() })
+    h.write(root .. '/a.txt', { 'x', '1', '2', 'y', '3', '4', '5', 'z' })
+    assert.equal(1, survey()[1].ranges)
+    p:observe('lib/b.txt', 'write', { 'b', 'me' }, { 'b' })
+    h.write(root .. '/lib/b.txt', { 'b', 'me' })
+    local own = survey()[1]
+    assert.same({ 0, true }, { own.ranges, own.own })
+    assert.same({}, survey())
+  end)
+
+  it('answers everybody who asked while a sync was running', function()
+    local answers = 0
+    for _ = 1, 3 do
+      p:sync({
+        done = function()
+          answers = answers + 1
+        end,
+      })
+    end
+    h.wait(function()
+      return answers == 3
+    end)
   end)
 
   it('finds changes made while nothing was running', function()
@@ -225,7 +273,7 @@ describe('project', function()
     h.git(root, { 'worktree', 'add', '-q', '-b', 'topic', tree })
     h.write(tree .. '/a.txt', { 'seen', '1', '2', '3', '4', '5', 'ai' })
     local sibling = project.get((project.locate(tree .. '/a.txt')))
-    h.sync(sibling)
+    h.sync(sibling, true)
     assert.equal('......1', h.states(sibling, 'a.txt', 7))
     assert.equal(1, #sibling:fog())
     assert.same({}, p:fog())

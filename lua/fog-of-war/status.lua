@@ -17,7 +17,7 @@ local NAMES = { [align.UNSEEN] = 'undiscovered', [align.SEEN] = 'discovered' }
 ---@param count integer
 ---@param noun string
 ---@return string
-local function plural(count, noun)
+function M.plural(count, noun)
   return ('%d %s%s'):format(count, noun, count == 1 and '' or 's')
 end
 
@@ -139,12 +139,12 @@ function M.describe(buf, first, last)
     for i, hunk in ipairs(hunks) do
       if hunk.first <= first and first <= hunk.last then
         index = i
-        local size = plural(hunk.last - hunk.first + 1, 'line')
+        local size = M.plural(hunk.last - hunk.first + 1, 'line')
         out[#out + 1] = field('Block', { ('%s, %s'):format(span(hunk.first, hunk.last), size) })
       end
     end
   else
-    out[1] = { { plural(last - first + 1, 'line') .. ': ', 'Title' } }
+    out[1] = { { M.plural(last - first + 1, 'line') .. ': ', 'Title' } }
     for state = align.UNSEEN, align.SEEN do
       if counts[state] > 0 then
         local glyph = config.options.signs[NAMES[state]]
@@ -179,7 +179,7 @@ function M.describe(buf, first, last)
     total = total + (file.path == rel and 0 or #file.hunks)
   end
   local here = index and ('place %d of %d in this file'):format(index, #hunks)
-    or plural(#hunks, 'place') .. ' in this file'
+    or M.plural(#hunks, 'place') .. ' in this file'
   out[#out + 1] = field('Left', { ('%s, %d in the project'):format(here, total) })
 
   if counts[align.UNSEEN] > 0 then

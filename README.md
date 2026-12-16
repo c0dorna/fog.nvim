@@ -15,7 +15,8 @@ exactly that, per line.
 | Known | nothing | somebody else changes it |
 
 What you write and save in Neovim is known from the start. Everything else is
-fog, including whatever happened while Neovim was closed.
+fog: a repository you open for the first time, and whatever happened while
+Neovim was closed.
 
 ## Install
 
@@ -94,14 +95,14 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines included |
 | `:Fog status` | Explain the line under the cursor, or the selected lines: state, author, commit, what is left |
 | `:Fog write on` ... `:Fog write off` | Announce that what you write in between is new to discover |
-| `:Fog cover [rev]` | Put the fog back over everything, or over what changed since `rev` |
-| `:Fog sync` | Look for changes now |
+| `:Fog cover all` / `:Fog cover <rev>` | Start over: put the fog back over everything, or over what changed since `rev`. Asks first |
+| `:Fog sync` | Look for changes now and report them in one line |
 | `:Fog enable` / `disable` / `toggle` | Master switch |
 | `:Fog help [command]` | Show every command, or explain one |
 
-**`:Fog cover`** is for a repository you do not know. The first time one is
-opened its content is taken as known, so start there when it is not.
-`:Fog cover HEAD~20` covers the last twenty commits only.
+**A repository you already know** starts covered like any other.
+`:Fog! ack all` takes all of it as known. `:Fog cover HEAD~20` then puts the fog
+back over the last twenty commits only.
 
 **`:Fog write on`** is for when whoever is typing is not whoever will need to
 know the code, such as on somebody else's machine. Say it before you start and

@@ -200,6 +200,12 @@ function Project:init()
   })
 end
 
+---Awaits the tree with nothing in it, whatever hash the repository uses.
+---@return string sha
+function Project:empty_tree()
+  return vim.trim(git.git(self.root, { 'hash-object', '-t', 'tree', '--stdin' }, { env = self.env, stdin = '' }))
+end
+
 ---A worktree seen for the first time starts from what is known in the sibling
 ---used last. Otherwise a branch somebody prepared in a fresh worktree would be
 ---taken as known just because nobody had opened it before.
@@ -361,6 +367,17 @@ function Project:apply(change)
   end
 
   local marks = align.resolve(versions, lines, { external = true })
+
+  -- What this change adds to the fog, as opposed to what was in it already.
+  local before, fresh = entry.versions[#entry.versions], {}
+  local from = before and self.blobs[before.sha] and align.map(self.blobs[before.sha], lines) or {}
+  for l, mark in pairs(marks) do
+    local old = from[l] and before.marks[from[l]]
+    fresh[l] = mark.s == align.UNSEEN and not (old and old.s == align.UNSEEN) and mark or nil
+  end
+  change.ranges = #align.hunks(fresh)
+  change.own = #queue > 0 and not queue[#queue].external and change.ranges == 0
+
   entry.versions = vim.tbl_filter(function(v)
     return v.sha ~= sha
   end, entry.versions)
@@ -406,6 +423,10 @@ function Project:run(base)
       uv.fs_unlink(self.env.GIT_INDEX_FILE)
       self:inherit()
     end
+    if not self.state.tree and not base then
+      -- First contact: nobody has seen any of this yet.
+      base, self.first = self:empty_tree(), true
+    end
     local tree = self:snapshot()
     local from = base or self.state.tree
     if base then
@@ -413,7 +434,7 @@ function Project:run(base)
     end
 
     local changes, changed = {}, {}
-    if from and from ~= tree then
+    if from ~= tree then
       local raw, failure = git.try(
         self.root,
         { 'diff-tree', '-r', '-M', '-z', '--raw', '--no-abbrev', from, tree },
@@ -445,10 +466,6 @@ function Project:run(base)
       end
     end
 
-    if from == nil then
-      -- First contact: what is there now is the ground everything is measured from.
-      self.saves = {}
-    end
     for start = 1, #changes, CHUNK do
       local chunk = vim.list_slice(changes, start, start + CHUNK - 1)
       local fetched = {}
@@ -512,12 +529,19 @@ end
 
 ---Compares the worktree with the last snapshot. Calls made while one is
 ---running collapse into a single follow-up.
----@param opts? { base?: string, done?: fun(ok: boolean) }
+---@param opts? { base?: string, done?: fun(ok: boolean, changes: table[]) }
 function Project:sync(opts)
   opts = opts or {}
   if self.busy then
     self.again = true
-    self.queued = opts.base and opts or self.queued
+    local queued = self.queued or {}
+    self.queued = {
+      base = opts.base or queued.base,
+      done = opts.done and queued.done and function(...)
+        queued.done(...)
+        opts.done(...)
+      end or opts.done or queued.done,
+    }
     return
   end
   self.busy, self.again = true, false
@@ -539,9 +563,9 @@ function Project:sync(opts)
       self:blame()
     end
     if opts.done then
-      opts.done(ok)
+      opts.done(ok, changes or {})
     end
-    if self.again and ok then
+    if self.again and (ok or self.queued) then
       local queued = self.queued
       self.queued = nil
       self:sync(queued)

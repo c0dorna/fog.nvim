@@ -37,6 +37,7 @@ describe('editor', function()
     }, options or {}))
     p = project.get(root)
     settle()
+    p:acknowledge(nil, true)
   end
 
   before_each(function()
@@ -224,12 +225,62 @@ describe('editor', function()
 
   it('covers everything on request', function()
     start()
-    vim.cmd('Fog cover')
+    vim.cmd('Fog! cover all')
     h.wait(function()
       return #p:fog() == 2
     end)
     vim.cmd('Fog! ack all')
     assert.same({}, p:fog())
+  end)
+
+  it('asks before covering, and needs to be told what to cover', function()
+    start()
+    local confirm, asked, answer = vim.fn.confirm, 0, 2
+    vim.fn.confirm = function()
+      asked = asked + 1
+      return answer
+    end
+    local ok, err = pcall(function()
+      vim.cmd('Fog cover')
+      assert.truthy(api.nvim_buf_get_name(0):find('help/cover', 1, true))
+      vim.cmd.close()
+      vim.cmd('Fog cover all')
+      h.wait(function()
+        return asked == 1
+      end)
+      settle()
+      assert.same({}, p:fog())
+      answer = 1
+      vim.cmd('Fog cover all')
+      h.wait(function()
+        return #p:fog() == 2
+      end)
+    end)
+    vim.fn.confirm = confirm
+    assert(ok, err)
+  end)
+
+  it('reports what a sync found in one line', function()
+    start()
+    local notify, said = vim.notify, nil
+    vim.notify = function(message)
+      said = message
+    end
+    local function survey()
+      said = nil
+      vim.cmd('Fog sync')
+      h.wait(function()
+        return said
+      end)
+      return said
+    end
+    local ok, err = pcall(function()
+      h.write(root .. '/a.txt', { 'x', '1', '2', 'y', '3' })
+      assert.equal('fog-of-war: 1 file changed, 2 new ranges. 2 ranges in 1 file undiscovered in total', survey())
+      assert.equal('fog-of-war: no changes found. 2 ranges in 1 file undiscovered in total', survey())
+    end)
+    vim.notify = notify
+    assert(ok, err)
   end)
 
   it('keeps what was typed before and after an announcement out of it', function()
@@ -265,7 +316,7 @@ describe('editor', function()
     h.commit_as(root, 'jane@example.com', 'Jane')
     vim.cmd.edit('a.txt')
     h.wait(function()
-      return p:latest('a.txt') and p:latest('a.txt').marks[1].a == 'jane@example.com'
+      return ((p:latest('a.txt') or { marks = {} }).marks[1] or {}).a == 'jane@example.com'
     end)
     h.wait(function()
       return marks()[1][4].sign_hl_group ~= paint.groups('local').sign

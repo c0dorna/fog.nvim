@@ -19,8 +19,10 @@ A line is in one of three states:
   Discovered    It was on screen for a moment. Only the sign is left.
   Known         Part of the code. Nothing is drawn.
 
-What is saved from this editor is known. Anything else that changes in a git
-worktree is undiscovered, whether or not Neovim was running at the time.
+What is saved from this editor is known. Anything else in a git worktree is
+undiscovered: all of it on the first visit, and from then on whatever changes,
+whether or not Neovim was running at the time. `:Fog! ack all` takes a project
+you already know as known.
 
 ==============================================================================
 2. COMMANDS                                                              *:Fog*
@@ -53,11 +55,16 @@ worktree is undiscovered, whether or not Neovim was running at the time.
                           by being on screen while this is on. Toggles without
                           an argument.
 
-:Fog cover [rev]                                                   *:Fog-cover*
-                          Cover everything, or what changed since [rev].
-                          Replaces the current marks.
+:Fog[!] cover {all|rev}                                            *:Fog-cover*
+                          Start over. `all` makes every line undiscovered
+                          again. {rev} does so for what changed since then and
+                          takes everything else as known. Throws away what was
+                          discovered and acknowledged, so it asks first,
+                          unless [!] is given.
 
-:Fog sync                 Look for changes now.
+:Fog sync                 Look for changes now. Reports how many files changed
+                          since the last look, in how many ranges, and how
+                          much is undiscovered in total.
 
 :Fog enable               Master switch. What is written while it is off is
 :Fog disable              undiscovered once it is on again.
@@ -125,8 +132,10 @@ so. Content written without an announcement is found too, only later.
                         visual selection, then to the cursor line.
   ack(scope, opts)      opts: `unseen` boolean, `range` { first, last }
   write(on)             nil toggles
-  cover(rev)            nil covers everything
-  sync()
+  cover(target, opts)   target: 'all' or a revision. opts: `force` boolean,
+                        does not ask
+  sync()                Look for changes, quietly
+  survey()              Look for changes and report them
   cli()                 Absolute path of `bin/fog`
 
  vim:tw=78:ts=8:ft=help:norl:

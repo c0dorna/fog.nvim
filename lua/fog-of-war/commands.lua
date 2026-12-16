@@ -115,28 +115,39 @@ M.list = {
   },
   {
     name = 'cover',
-    usage = ':Fog cover [rev]',
-    brief = 'Put the fog back over everything, or over changes since a revision',
+    usage = ':Fog[!] cover <all|rev>',
+    brief = 'Start over: put the fog back, after asking',
     detail = {
-      'For a repository you do not know: the first time one is opened, its',
-      'content is taken as known.',
+      '  :Fog cover all        every line is undiscovered again',
+      '  :Fog cover HEAD~20    what the last twenty commits changed is',
+      '                        undiscovered, everything else becomes known',
       '',
-      '  :Fog cover            the whole project',
-      '  :Fog cover HEAD~20    what the last twenty commits changed',
+      'Throws away what you have discovered and acknowledged in the project, and',
+      'that cannot be undone. Asks first, unless given a !.',
       '',
-      'Replaces the current marks, so what you have discovered so far is lost.',
+      'Not needed for a repository you open for the first time: all of it is',
+      'undiscovered already.',
     },
-    run = function(args)
-      fog().cover(args[1])
+    run = function(args, opts)
+      if not args[1] then
+        return M.help('cover')
+      end
+      fog().cover(args[1], { force = opts.bang })
     end,
   },
   {
     name = 'sync',
     usage = ':Fog sync',
-    brief = 'Look for changes now',
-    detail = { 'Rarely needed: it happens on focus, on reading and writing files, and when idle.' },
+    brief = 'Look for changes now, and say what was found',
+    detail = {
+      'Tells how many files changed since the last look, in how many separate',
+      'ranges, and how much is undiscovered in total.',
+      '',
+      'Rarely needed: it also happens on focus, on reading and writing files, and',
+      'when idle. So changes may have been found before you asked.',
+    },
     run = function()
-      fog().sync(0)
+      fog().survey()
     end,
   },
   {

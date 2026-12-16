@@ -41,9 +41,10 @@ function M.wait(condition, message)
   assert(vim.wait(8000, condition, 10), message or 'timed out')
 end
 
----Runs one sync to completion, blame included.
-function M.sync(project)
-  local done = false
+---Runs one sync to completion, blame included. The first one of a project
+---stands for a project that is known already, unless `first_visit`.
+function M.sync(project, first_visit)
+  local done, fresh = false, not project.state.tree and not first_visit
   project:sync({
     done = function(ok)
       assert(ok, 'sync failed')
@@ -53,6 +54,9 @@ function M.sync(project)
   M.wait(function()
     return done and not project.busy and next(project.blaming) == nil
   end)
+  if fresh then
+    project:acknowledge(nil, true)
+  end
 end
 
 ---Marks of a file as `state` digits per line, `.` where there is no fog.

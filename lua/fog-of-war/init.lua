@@ -22,8 +22,6 @@ local writers = require('fog-of-war.writers')
 
 local api = vim.api
 local GROUP = 'fog-of-war'
--- The tree of a repository with nothing in it.
-local EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 local active = false
 local sync_timer = assert(vim.uv.new_timer())
@@ -65,6 +63,39 @@ function M.sync(delay)
   )
 end
 
+---Looks for changes in the current project and reports them in one line.
+function M.survey()
+  local p = M.current()
+  if not active or not p then
+    return say(active and 'not in a git worktree' or 'off, :Fog enable switches it on')
+  end
+  p:sync({
+    done = function(ok, changes)
+      if not ok then
+        return
+      end
+      local files, ranges, total, where = 0, 0, 0, 0
+      for _, change in ipairs(changes) do
+        files = files + ((change.own or change.status == 'O') and 0 or 1)
+        ranges = ranges + (change.ranges or 0)
+      end
+      for _, file in ipairs(p:fog()) do
+        local count = #vim.tbl_filter(function(hunk)
+          return hunk.s == align.UNSEEN
+        end, file.hunks)
+        total, where = total + count, where + (count > 0 and 1 or 0)
+      end
+      say(
+        (
+          files == 0 and 'no changes found'
+          or ('%s changed, %s'):format(status.plural(files, 'file'), status.plural(ranges, 'new range'))
+        )
+          .. ('. %s in %s undiscovered in total'):format(status.plural(total, 'range'), status.plural(where, 'file'))
+      )
+    end,
+  })
+end
+
 ---@param project_changed FogProject
 ---@param paths string[]
 local function on_marks(project_changed, paths)
@@ -84,6 +115,14 @@ local function on_marks(project_changed, paths)
     end
   end
   minimap.render()
+  if project_changed.first then
+    project_changed.first = nil
+    say(
+      ('first visit to %s, all of it is undiscovered. :Fog! ack all if you know it already'):format(
+        vim.fs.basename(project_changed.root)
+      )
+    )
+  end
 end
 
 ---Content that came from disk.
@@ -272,8 +311,8 @@ function M.setup(options)
   end
 end
 
----Declares that saves made in this editor are new content to explore, for when
----whoever is typing is not whoever will need to know the code.
+---Declares that what is typed in this editor from now on is new content to
+---explore, for when whoever is typing is not whoever will need to know the code.
 ---@param on? boolean nil toggles
 function M.write(on)
   local p = M.current()
@@ -396,33 +435,53 @@ function M.prev()
   M.jump(-1)
 end
 
----Puts the fog back: over everything that changed since `rev`, or over the
----whole project when there is none. Replaces the current marks.
----@param rev? string
-function M.cover(rev)
+---Puts the fog back, over everything or over what changed since a revision.
+---Replaces the current marks, so it asks first.
+---@param target string 'all' or a revision
+---@param opts? { force?: boolean } `force` does not ask
+function M.cover(target, opts)
   local p = M.current()
   if not p then
     return say('not in a git worktree')
+  elseif not target then
+    return say("cover needs 'all' or a revision")
   end
   git.spawn(function()
-    local base = EMPTY_TREE
-    if rev then
-      local out = git.try(
+    p:init()
+    local base
+    if target == 'all' then
+      base = p:empty_tree()
+    else
+      base = git.try(
         p.root,
-        { 'rev-parse', '--verify', '--quiet', '--end-of-options', rev .. '^{tree}' },
+        { 'rev-parse', '--verify', '--quiet', '--end-of-options', target .. '^{tree}' },
         { env = p.pin }
       )
-      if not out then
-        return say('unknown revision ' .. rev)
+      if not base then
+        return say('unknown revision ' .. target)
       end
-      base = vim.trim(out)
+    end
+    local question = target == 'all' and 'Every line becomes undiscovered again.'
+      or ('What changed since %s becomes undiscovered, everything else becomes known.'):format(target)
+    if
+      not (opts and opts.force)
+      and vim.fn.confirm(
+          ('Cover %s?\n%s\nWhat you discovered and acknowledged there is lost for good.'):format(
+            vim.fs.basename(p.root),
+            question
+          ),
+          '&Yes\n&No',
+          2
+        )
+        ~= 1
+    then
+      return say('nothing was covered')
     end
     p:sync({
-      base = base,
+      base = vim.trim(base),
       done = function(ok)
         if ok then
-          local files = p:fog()
-          say(('%d files to explore'):format(#files))
+          say(status.plural(#p:fog(), 'file') .. ' to explore')
         end
       end,
     })
