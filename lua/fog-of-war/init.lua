@@ -166,6 +166,7 @@ local function on_read(buf)
   if not attached then
     return
   end
+  view.forget(buf)
   attached.text, attached.step = view.text(buf), nil
   -- Paints from what is remembered right away; the sync corrects it.
   git.spawn(function()

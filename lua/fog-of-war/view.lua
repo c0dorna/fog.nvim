@@ -62,7 +62,8 @@ function M.text(buf)
   local lines, encoding = api.nvim_buf_get_lines(buf, 0, -1, false), vim.bo[buf].fileencoding
   if encoding ~= '' and encoding ~= 'utf-8' then
     for l, line in ipairs(lines) do
-      lines[l] = line:find('[\128-\255]') and vim.iconv(line, 'utf-8', encoding) or line
+      -- In a wide encoding half a character can look like the end of a line.
+      lines[l] = line:find('[\128-\255]') and (vim.iconv(line, 'utf-8', encoding) or line):gsub('\n', '\0') or line
     end
   end
   local text = pool.fingerprint(lines)
@@ -70,6 +71,16 @@ function M.text(buf)
     attached.print = { tick = tick, text = text }
   end
   return text
+end
+
+---Drops what was worked out about the content of a buffer. While Neovim reads a
+---file again on its own, the change count is still that of the old content.
+---@param buf integer
+function M.forget(buf)
+  local attached = M.buffers[buf]
+  if attached then
+    attached.print, attached.fading = nil, nil
+  end
 end
 
 ---@param buf integer

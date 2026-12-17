@@ -588,6 +588,68 @@ describe('editor', function()
     end
   end)
 
+  ---Runs `fn` and returns the errors reported meanwhile.
+  local function errors(fn)
+    local notify, said = vim.notify, {}
+    vim.notify = function(message, level)
+      said[#said + 1] = level == vim.log.levels.ERROR and message or nil
+    end
+    local ok, err = pcall(fn)
+    vim.notify = notify
+    assert(ok, err)
+    return said
+  end
+
+  it('survives a file that gets shorter while it is open', function()
+    start()
+    vim.o.autoread = true
+    local lines = {}
+    for l = 1, 100 do
+      lines[l] = 'line ' .. l
+    end
+    h.write(root .. '/long.txt', lines)
+    vim.cmd.edit('long.txt')
+    h.wait(function()
+      return #painted() == 100
+    end)
+    assert.same(
+      {},
+      errors(function()
+        h.write(root .. '/long.txt', { 'line 1', 'other', 'line 3' })
+        vim.cmd.checktime()
+        h.wait(function()
+          return #painted() == 3
+        end)
+        settle()
+      end)
+    )
+    assert.equal(p:latest('long.txt').text, view.text(0))
+  end)
+
+  it('counts the lines of a buffer right, whatever bytes are in them', function()
+    start()
+    for name, content in pairs({
+      binary = 'a\0b\0c\0\0\0\nd\0\n',
+      late = ('x\n'):rep(5000) .. 'a\0b\0\0c\n',
+      wide = '\255\254' .. vim.iconv('one\ntwo\n\u{0a0a}\u{010a}\nfour\n', 'utf-8', 'utf-16le'),
+    }) do
+      local file = assert(io.open(root .. '/' .. name, 'wb'))
+      file:write(content)
+      file:close()
+      assert.same(
+        {},
+        errors(function()
+          vim.cmd.edit(name)
+          h.wait(function()
+            return #painted() > 0
+          end, name)
+          settle()
+        end)
+      )
+      assert.equal(api.nvim_buf_line_count(0), require('fog-of-war.align').count(view.text(0)), name)
+    end
+  end)
+
   it('shows the map as it was, step by step', function()
     start()
     h.write(root .. '/a.txt', { 'one', '1', '2', '3' })
