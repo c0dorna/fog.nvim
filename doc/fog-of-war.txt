@@ -42,7 +42,10 @@ and commits. Binary, empty and very large files count as a single place.
                           discovered and acknowledged, who wrote them and in
                           which commit, the block they belong to, how much is
                           left and what to do next. Below that, what the
-                          plugin is doing in the background. All of it is kept
+                          plugin is doing in the background. The change in
+                          question is drawn in the colour `selected`, in the
+                          text and in the list of what its batch changed, the
+                          others in that of the batch. All of it is kept
                           up to date while the window is open. Run it again to
                           move into the window, `q` closes it.
 
@@ -52,7 +55,10 @@ and commits. Binary, empty and very large files count as a single place.
                             hunk   the block under the cursor (default)
                             file   what was discovered in this file
                             all    what was discovered in the project
-                          [!] includes undiscovered lines in file and all,
+                            batch  what was discovered of the batch under the
+                                   cursor or in [range], or of those given by
+                                   number: `:Fog ack batch 1-4 7`
+                          [!] includes undiscovered lines in all but hunk,
                           and files nobody opened.
 
 :Fog undo                                                           *:Fog-undo*
@@ -70,6 +76,8 @@ and commits. Binary, empty and very large files count as a single place.
                           Browse the history of the map. Everything between
                           two acknowledgements is a batch, each time new code
                           appears is a step of it. See |fog-of-war-minimap|.
+                          Fog is at its brightest for the latest batch with
+                          something left, and fades the older the batch is.
 
 :Fog begin                                                         *:Fog-begin*
                           Announce that what you save from now on is new to
@@ -110,8 +118,9 @@ and commits. Binary, empty and very large files count as a single place.
 
   <CR>         Go to the place under the cursor
   o  <Tab>     Fold or unfold
-  a            Acknowledge what was discovered below this node
-  A            Acknowledge everything below this node
+  a            Acknowledge what was discovered below this node, or of the batch
+               under the cursor in the timeline
+  A            Acknowledge everything there
   u            Take the last acknowledgement back
   U            Undiscover what was discovered below this node
   r            Sync
@@ -135,6 +144,7 @@ Passed to `require('fog-of-war').setup()`.
   signs.discovered      Default "░".
   signs.priority        Default 20, above diagnostics.
   color                 Your colour, also used for uncommitted content.
+  selected              Colour of what the status window is about.
   me                    Your emails besides `user.email` from git.
   contributors.enabled  Give contributors their own colour. Default true.
   contributors.colors   Colours by email, to pin somebody to one.
@@ -142,8 +152,9 @@ Passed to `require('fog-of-war').setup()`.
                         then the terminal.
   effects               What the fog is made of. nil: drifting mist with
                         iris.nvim, a plain tint without. false: always the
-                        plain tint. Or function(color) returning a list of
-                        iris effects.
+                        plain tint. Or function(color, strength) returning a
+                        list of iris effects. The colour is faded for older
+                        batches, strength is 1 for the latest.
   minimap.width         Default 48.
   minimap.border        Default "rounded".
   max_file_size         Bytes. Larger files count as one place. Default 1 MiB.
@@ -170,7 +181,9 @@ so. Content written without an announcement is found too, only later.
   next()  prev()
   status(opts)          opts: `range` { first, last }. Defaults to the
                         visual selection, then to the cursor line.
-  ack(scope, opts)      opts: `unseen` boolean, `range` { first, last }
+  ack(scope, opts)      opts: `unseen` boolean, `range` { first, last },
+                        `batches` { [number] = true }
+  batches()             Numbers of batches with something left, latest first
   undo()                Take the last acknowledgement back
   undiscover(scope, opts)
                         opts: `range` { first, last }

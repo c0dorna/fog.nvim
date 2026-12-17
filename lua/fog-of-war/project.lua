@@ -45,11 +45,12 @@ local BREATH = 8e6
 ---@field surveyed? boolean whether the first listing is complete
 ---@field rules table<string, FogMark> what files without a record count as, by path or by directory/
 ---@field opened table<string, boolean> files with a record that would be undiscovered without it
----@field foggy table<string, table[]> hunks left in files with a record, `{ first, last, state, author|0 }`
+---@field foggy table<string, table[]> hunks left in files with a record, `{ first, last, state, author|0, found|0 }`
+---@field dated? boolean whether those hunks have all of these fields
 ---@field baked? boolean
 ---@field files? integer how many there were in the last listing
 ---@field acks FogAck[] the ones that can be taken back, latest last
----@field acked? number when the last one was
+---@field moment? number of the latest event, see `Project:moment`
 ---@field sweep? { t: number, prefix: string }[] acknowledgements being taken back from files nobody opened
 
 ---@class FogAck
@@ -209,6 +210,18 @@ function Project:notify(paths)
   end
 end
 
+---Hunks the way they are stored.
+---@param record FogRecord
+---@return table[]|nil
+local function summary(record)
+  local hunks = record.gone and {} or align.hunks(record.versions[#record.versions].marks)
+  return #hunks > 0
+      and vim.tbl_map(function(h)
+        return { h.first, h.last, h.s, h.a or 0, h.n or 0 }
+      end, hunks)
+    or nil
+end
+
 ---Picks up what another Neovim instance saved. Synchronous, so a change made
 ---right after it cannot lose somebody else's.
 function Project:reload()
@@ -226,6 +239,13 @@ function Project:reload()
   if self.index:refresh() then
     self.counted = nil
   end
+  if not self.state.dated then
+    for rel in pairs(self.state.foggy) do
+      local record = self:record(rel)
+      self.state.foggy[rel] = record and summary(record)
+    end
+    self.state.dated = true
+  end
 end
 
 ---Writes everything changed since the last call, and what happened to the
@@ -235,6 +255,9 @@ end
 ---@param info? { c?: integer, l?: integer }
 function Project:commit(kind, now, info)
   self.records:flush()
+  if kind and now then
+    self.state.moment = math.max(self.state.moment or 0, now)
+  end
   store.write(self.dir .. '/state', self.state, vim.mpack)
   self.stamp, self.counted = store.stamp(self.dir .. '/state'), nil
   if not kind then
@@ -317,12 +340,7 @@ function Project:put(rel, record)
   if self:rule(rel).s == align.UNSEEN then
     state.opened[rel] = true
   end
-  local hunks = not record.gone
-      and vim.tbl_map(function(h)
-        return { h.first, h.last, h.s, h.a or 0 }
-      end, align.hunks(record.versions[#record.versions].marks))
-    or {}
-  hunks = #hunks > 0 and hunks or nil
+  local hunks = summary(record)
   if not vim.deep_equal(hunks, state.foggy[rel]) then
     state.foggy[rel], self.dirty[rel] = hunks, true
   end
@@ -916,7 +934,7 @@ function Project:run(scan)
         end
         self:commit()
       end
-      fn(os.time())
+      fn(self:moment())
     end, debug.traceback)
     release()
     if not ok then
@@ -1290,12 +1308,100 @@ function Project:marks(rel, text)
   return version.text == text and version.marks or align.resolve({ version }, text)
 end
 
----A moment for a new acknowledgement, different from that of any other.
+---A moment for something new, or for an acknowledgement. No two are the same, so
+---batches can be told apart by it. Whole milliseconds survive being written as
+---text.
 ---@return number
 function Project:moment()
-  local state = self.state
-  state.acked = math.max(os.time(), state.acked and state.acked + 0.001 or 0)
-  return state.acked
+  return math.max(os.time(), math.floor((self.state.moment or 0) * 1000 + 1.5) / 1000)
+end
+
+---Tells the age of something in the fog by when it was found, compared to what
+---else is in the fog.
+---@return fun(time: number|nil): number, integer|nil shade see `FogTimeline:shades`
+---@return integer[] batches with something left, latest first
+function Project:shades()
+  local list, cache = self.timeline:events(), self.shading
+  if not cache or cache.stamp ~= self.stamp or cache.list ~= list or cache.count ~= #list then
+    local times = {}
+    for _, hunks in pairs(self.state.foggy) do
+      for _, h in ipairs(hunks) do
+        times[h[5]] = h[5] ~= 0 or nil
+      end
+    end
+    for _, rule in pairs(self.state.rules) do
+      if rule.s == align.UNSEEN and rule.n then
+        times[rule.n] = true
+      end
+    end
+    cache = { stamp = self.stamp, list = list, count = #list }
+    cache.shade, cache.order = self.timeline:shades(times)
+    self.shading = cache
+  end
+  return cache.shade, cache.order
+end
+
+---Where the changes of a batch are by now, acknowledged ones included.
+---@param index integer
+---@param rel? string a file to look at in any case
+---@return { path: string, first: integer, last: integer, s: integer, a: string|nil, n: number }[] places by time
+---@return integer unopened files of it nobody opened
+function Project:places(index, rel)
+  local locate, events, paths, out = self.timeline:locator(), self.timeline:events(), {}, {}
+  local function within(time)
+    local batch = locate(time)
+    return batch ~= nil and batch.index == index
+  end
+  local left = FRESH
+  local function look(path)
+    if left > 0 and not paths[path] then
+      paths[path], left = true, left - 1
+    end
+  end
+  if rel then
+    look(rel)
+  end
+  for path, hunks in vim.spairs(self.state.foggy) do
+    if vim.iter(hunks):any(function(h)
+      return within(h[5])
+    end) then
+      look(path)
+    end
+  end
+  for _, batch in ipairs(self.timeline:batches()) do
+    for _, at in ipairs(batch.index == index and batch.steps or {}) do
+      for path in vim.spairs(events[at].f or {}) do
+        look(path)
+      end
+    end
+  end
+  for path in pairs(paths) do
+    local version = self:latest(path)
+    for _, h in ipairs(version and align.hunks(version.marks, true) or {}) do
+      if h.n and within(h.n) then
+        out[#out + 1] = { path = path, first = h.first, last = h.last, s = h.s, a = h.a, n = h.n }
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.n ~= b.n then
+      return a.n < b.n
+    elseif a.path ~= b.path then
+      return a.path < b.path
+    end
+    return a.first < b.first
+  end)
+  return out, self:unopened_of(within)
+end
+
+---@param wanted fun(time: number|nil): boolean
+---@return integer files nobody opened, of those found at a wanted time
+function Project:unopened_of(wanted)
+  local count = 0
+  for dir, files in pairs(self:unopened().dirs) do
+    count = count + (wanted(self:rule(dir).n) and files or 0)
+  end
+  return count
 end
 
 ---Makes an acknowledgement one that can be taken back. `commit` has to follow.
@@ -1400,14 +1506,21 @@ end
 ---Acknowledges whole files. The files it counts are those nobody opened.
 ---@param under string|nil a file, a directory, or nil for the project
 ---@param unseen boolean also what was never on screen
+---@param batches? table<integer, boolean> only what was found in these
 ---@return { lines: integer, files: integer, left_lines: integer, left_files: integer }
-function Project:acknowledge(under, unseen)
+function Project:acknowledge(under, unseen, batches)
   git.clock()
   self:reload()
   local out, now = { lines = 0, files = 0, left_lines = 0, left_files = 0 }, self:moment()
   local ack = { t = now }
   local function covers(rel)
     return not under or rel == under or vim.startswith(rel, under .. '/')
+  end
+  local locate = self.timeline:locator()
+  ---@param time number|nil
+  local function wanted(time)
+    local batch = batches and locate(time)
+    return not batches or batch ~= nil and batches[batch.index] == true
   end
   local touched = {}
   for rel in pairs(self.state.foggy) do
@@ -1418,11 +1531,12 @@ function Project:acknowledge(under, unseen)
     for i, version in ipairs(record and record.versions or {}) do
       for l, mark in pairs(version.marks) do
         local latest = i == #record.versions and 1 or 0
-        if mark.s == align.SEEN or unseen and mark.s == align.UNSEEN then
+        local state = wanted(mark.n) and mark.s or align.KNOWN
+        if state == align.SEEN or unseen and state == align.UNSEEN then
           moved[mark] = moved[mark] or align.with(mark, { s = align.KNOWN, k = now })
           version.marks[l] = moved[mark]
           out.lines = out.lines + latest
-        elseif mark.s == align.UNSEEN then
+        elseif state == align.UNSEEN then
           out.left_lines = out.left_lines + latest
         end
       end
@@ -1434,8 +1548,8 @@ function Project:acknowledge(under, unseen)
     end
   end
 
-  local unopened = 0
-  for dir, files in pairs(self:unopened().dirs) do
+  local unopened = batches and self:unopened_of(wanted) or 0
+  for dir, files in pairs(not batches and self:unopened().dirs or {}) do
     if not under or vim.startswith(dir, under .. '/') then
       unopened = unopened + files
     end
@@ -1444,7 +1558,32 @@ function Project:acknowledge(under, unseen)
   if listed and self:rule(under).s == align.UNSEEN and not self.state.opened[under] then
     unopened = 1
   end
-  if unseen and (unopened > 0 or not under and out.lines > 0) then
+  if batches and unseen and unopened > 0 then
+    -- Other batches have rules of their own below and between these.
+    local rules, opened = self.state.rules, self.state.opened
+    ack.prefix, ack.rules, ack.opened = '', vim.tbl_extend('force', {}, rules), {}
+    for path, rule in pairs(ack.rules) do
+      if rule.s == align.UNSEEN and wanted(rule.n) then
+        rules[path] = { s = align.KNOWN, n = rule.n, k = now }
+        for below in pairs(rules) do
+          self.ruled[below] = speaks(path, below) or self.ruled[below]
+        end
+      end
+    end
+    for rel in pairs(opened) do
+      if self:rule(rel).s == align.KNOWN then
+        ack.opened[#ack.opened + 1], opened[rel] = rel, nil
+      end
+    end
+    for rel, record in pairs(self.virtual) do
+      for l in pairs(record.versions[1].marks) do
+        record.versions[1].marks[l] = self:rule(rel)
+      end
+    end
+    self.counted = nil
+    self.state.baked, self.bake_again = false, true
+    out.files = unopened
+  elseif not batches and unseen and (unopened > 0 or not under and out.lines > 0) then
     local prefix = under and under .. (listed and '' or '/') or ''
     ack.prefix, ack.rules, ack.opened = prefix, {}, {}
     for path, rule in pairs(self.state.rules) do
@@ -1576,8 +1715,8 @@ function Project:undo()
   local out, changed = { t = ack.t, lines = 0, files = ack.unopened or 0, left = #state.acks }, {}
   if ack.prefix then
     local rules = state.rules
-    if rules[ack.prefix] and rules[ack.prefix].k == ack.t then
-      rules[ack.prefix] = nil
+    for path, rule in pairs(rules) do
+      rules[path] = rule.k ~= ack.t and rule or nil
     end
     for path, rule in pairs(ack.rules) do
       rules[path] = rules[path] or rule
@@ -1739,7 +1878,7 @@ function Project:cover(rev)
   end)
 
   self:reload()
-  local now = os.time()
+  local now = self:moment()
   for rel in pairs(self.state.foggy) do
     self.dirty[rel] = true
   end
@@ -1773,7 +1912,7 @@ function Project:fog()
     out[#out + 1] = {
       path = rel,
       hunks = vim.tbl_map(function(h)
-        return { first = h[1], last = h[2], s = h[3], a = h[4] ~= 0 and h[4] or nil }
+        return { first = h[1], last = h[2], s = h[3], a = h[4] ~= 0 and h[4] or nil, n = h[5] ~= 0 and h[5] or nil }
       end, hunks),
     }
   end

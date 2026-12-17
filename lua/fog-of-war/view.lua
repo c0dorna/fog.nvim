@@ -12,6 +12,7 @@ local project = require('fog-of-war.project')
 local api, uv = vim.api, vim.uv
 local ns = api.nvim_create_namespace('fog-of-war')
 local mist = api.nvim_create_namespace('fog-of-war-mist')
+local selected = api.nvim_create_namespace('fog-of-war-selected')
 
 -- Bytes of text sampled as one cell of moving fog.
 local CELL = 3
@@ -34,7 +35,7 @@ local LIT = 200
 ---@field fading? FogFading
 
 ---@class FogFading
----@field rows table<integer, string|false> author per row
+---@field rows table<integer, { [1]: string|nil, [2]: number }> author and age per row
 ---@field since integer
 ---@field tick integer
 ---@field hole FogClearing
@@ -117,7 +118,7 @@ function M.draw(buf)
   if not attached or not api.nvim_buf_is_loaded(buf) then
     return
   end
-  local marks, first, last = foggy(buf), 1, math.huge
+  local marks, first, last, shade = foggy(buf), 1, math.huge, attached.project:shades()
   -- One place can be a million lines. Signs are only needed where somebody is.
   if next(marks) and attached.project:is_whole(attached.rel) then
     local win = vim.fn.bufwinid(buf)
@@ -127,12 +128,14 @@ function M.draw(buf)
   api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   for row, mark in pairs(marks) do
     if row >= first and row <= last then
-      local sign, group = paint.sign(mark.a, mark.s)
+      local age = shade(mark.n)
+      local sign, group = paint.sign(mark.a, mark.s, age)
       api.nvim_buf_set_extmark(buf, ns, row - 1, 0, {
         sign_text = sign,
         sign_hl_group = group,
         -- Would hide the moving fog, which is drawn cell by cell.
-        line_hl_group = mark.s == align.UNSEEN and not paint.effects(mark.a) and paint.groups(mark.a).line or nil,
+        line_hl_group = mark.s == align.UNSEEN and not paint.effects(mark.a, age) and paint.groups(mark.a, age).line
+          or nil,
         priority = config.options.signs.priority,
         invalidate = true,
       })
@@ -144,10 +147,11 @@ end
 ---@param buf integer
 ---@param row integer
 ---@param key string|nil
+---@param age number
 ---@param time number
 ---@param hole FogClearing|nil where it is clearing
 ---@param progress number|nil how far that is
-local function cover(buf, row, key, time, hole, progress)
+local function cover(buf, row, key, age, time, hole, progress)
   local line = api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ''
   local size = math.min(#line, REACH)
   ---The first byte of the character a byte is part of.
@@ -182,7 +186,7 @@ local function cover(buf, row, key, time, hole, progress)
 
   if not hole then
     return trace(CELL, config.options.signs.priority, function(col, tail)
-      return paint.cell(key, paint.sample(key, row, col + 1, time, tail))
+      return paint.cell(key, paint.sample(key, age, row, col + 1, time, tail))
     end)
   end
   -- The fog itself is as coarse as ever, only the hole in it is not.
@@ -193,7 +197,7 @@ local function cover(buf, row, key, time, hole, progress)
       return nil
     elseif tail or cell ~= math.floor(col / CELL) then
       cell = math.floor(col / CELL)
-      rgb = paint.sample(key, row, cell * CELL + 1, time, tail)
+      rgb = paint.sample(key, age, row, cell * CELL + 1, time, tail)
     end
     return paint.cell(key, rgb, strength, glow)
   end)
@@ -224,20 +228,25 @@ local function frame()
     local buf = api.nvim_win_get_buf(win)
     local attached = M.buffers[buf]
     if attached then
-      local marks, fading = foggy(buf), attached.fading
+      local marks, fading, shade = foggy(buf), attached.fading, attached.project:shades()
       done[buf] = done[buf] or {}
       for row in pairs((next(marks) or fading) and visible_rows(win) or {}) do
         local mark = marks[row]
         local lifting = fading and fading.rows[row] ~= nil and (not mark or mark.s ~= align.UNSEEN)
-        local key = lifting and fading.rows[row] or mark and mark.a or nil
-        if not done[buf][row] and (lifting or mark and mark.s == align.UNSEEN) and paint.effects(key) then
+        local key, age
+        if lifting then
+          key, age = fading.rows[row][1], fading.rows[row][2]
+        elseif mark then
+          key, age = mark.a, shade(mark.n)
+        end
+        if not done[buf][row] and (lifting or mark and mark.s == align.UNSEEN) and paint.effects(key, age) then
           done[buf][row], attached.misty = true, true
           if lifting then
-            cover(buf, row, key, time, fading.hole, (uv.now() - fading.since) / config.options.animation.fade)
+            cover(buf, row, key, age, time, fading.hole, (uv.now() - fading.since) / config.options.animation.fade)
           else
-            cover(buf, row, key, time)
+            cover(buf, row, key, age, time)
           end
-          moving, hurried = moving or lifting or paint.moves(key), hurried or lifting
+          moving, hurried = moving or lifting or paint.moves(key, age), hurried or lifting
         end
       end
     end
@@ -302,13 +311,13 @@ function M.reveal()
       end
       if next(rows) then
         if config.options.animation.fps > 0 and config.options.animation.fade > 0 then
-          local authors = {}
+          local looks, shade = {}, attached.project:shades()
           for row in pairs(rows) do
-            authors[row] = marks[row].a or false
+            looks[row] = { marks[row].a, (shade(marks[row].n)) }
           end
           local cursor = api.nvim_win_get_cursor(win)
           attached.fading = {
-            rows = authors,
+            rows = looks,
             since = uv.now(),
             tick = api.nvim_buf_get_changedtick(buf),
             hole = clearing.new(rows, cursor[1], cursor[2]),
@@ -380,7 +389,48 @@ function M.detach(buf)
   if api.nvim_buf_is_valid(buf) then
     api.nvim_buf_clear_namespace(buf, ns, 0, -1)
     api.nvim_buf_clear_namespace(buf, mist, 0, -1)
+    api.nvim_buf_clear_namespace(buf, selected, 0, -1)
   end
+end
+
+---Points lines out, in the colour nothing else has.
+---@param buf integer
+---@param rows table<integer, integer>|nil state per row, nil to stop
+function M.select(buf, rows)
+  if not api.nvim_buf_is_valid(buf) then
+    return
+  end
+  api.nvim_buf_clear_namespace(buf, selected, 0, -1)
+  local groups, count = paint.selected(), api.nvim_buf_line_count(buf)
+  for row, state in pairs(rows or {}) do
+    if row <= count then
+      api.nvim_buf_set_extmark(buf, selected, row - 1, 0, {
+        sign_text = state ~= align.KNOWN and paint.sign(nil, state) or nil,
+        sign_hl_group = state ~= align.KNOWN and groups.sign or nil,
+        line_hl_group = groups.line,
+        priority = config.options.signs.priority + 1,
+      })
+    end
+  end
+end
+
+---Batches some lines in the fog belong to.
+---@param buf integer
+---@param first integer
+---@param last integer
+---@return table<integer, boolean> batches by number
+function M.batches(buf, first, last)
+  local attached, out = M.buffers[buf], {}
+  if attached then
+    local shade = attached.project:shades()
+    for row, mark in pairs(foggy(buf)) do
+      local index = row >= first and row <= last and select(2, shade(mark.n))
+      if index then
+        out[index] = true
+      end
+    end
+  end
+  return out
 end
 
 ---The foggy block around a row, whatever the state of each line in it.

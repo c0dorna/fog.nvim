@@ -19,8 +19,12 @@ M.defaults = {
     priority = 20,
   },
 
-  -- Colour for your own content and for anything not committed yet.
+  -- Colour for your own content and for anything not committed yet. Like that of
+  -- contributors it is at its brightest for the latest batch, and fades with age.
   color = '#e0af68',
+
+  -- What the status window is about, in the text and in its list of changes.
+  selected = '#4fd6ff',
 
   -- Extra emails that are also you, next to git's own `user.email`.
   me = {},
@@ -38,8 +42,9 @@ M.defaults = {
 
   -- What the fog is made of. nil is drifting mist with iris.nvim installed and
   -- a plain tint without, false is always the plain tint. Or any iris effects,
-  -- given the contributor colour as '#rrggbb'.
-  ---@type nil|false|fun(color: string): IrisEffect[]
+  -- given the contributor colour as '#rrggbb', faded for older batches, and how
+  -- much of it is left, 1 for the latest.
+  ---@type nil|false|fun(color: string, strength: number): IrisEffect[]
   effects = nil,
 
   minimap = { width = 48, border = 'rounded' },

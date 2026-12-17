@@ -13,7 +13,7 @@ local store = require('fog-of-war.store')
 ---@class FogEvent
 ---@field k 'visit'|'found'|'cover'|'seen'|'hide'|'ack'|'undo'|'rollback'|'edit'|'blame'|'base'
 ---@field t number
----@field f? table<string, table[]|0> hunks `{ first, last, state, author|0 }` of every file whose fog changed
+---@field f? table<string, table[]|0> hunks `{ first, last, state, author|0, found|0 }` of every file whose fog changed
 ---@field r? table<string, FogMark|0> what files nobody opened count as, by path or directory
 ---@field u? integer files never opened
 ---@field c? integer files this is about
@@ -31,6 +31,8 @@ local STEPS = { visit = true, found = true, cover = true }
 local TRAILING = { blame = true }
 -- Older events are folded into one once there are this many.
 local LIMIT = 20000
+-- How much older one batch looks than the next, and how many ages there are.
+local STEP, GRADES = 0.25, 16
 
 ---@class FogTimeline
 local Timeline = {}
@@ -39,7 +41,7 @@ Timeline.__index = Timeline
 ---@param path string
 ---@return FogTimeline
 function M.new(path)
-  return setmetatable({ path = path, list = {} }, Timeline)
+  return setmetatable({ path = path, list = {}, offset = 0 }, Timeline)
 end
 
 ---@param event FogEvent
@@ -72,22 +74,27 @@ local function replay(map, event)
   map.unopened = event.u or map.unopened
 end
 
+---Every event there is. What was read before is not read again.
 ---@return FogEvent[]
 function Timeline:events()
-  local stamp = store.stamp(self.path)
-  if stamp == self.stamp then
+  local stat = vim.uv.fs_stat(self.path)
+  if not stat or stat.ino ~= self.inode or stat.size < self.offset then
+    self.list, self.offset, self.inode = {}, 0, stat and stat.ino
+  end
+  if not stat or stat.size == self.offset then
     return self.list
   end
-  local list, file = {}, io.open(self.path, 'rb')
-  for line in file and file:lines() or function() end do
+  local list, file = self.list, assert(io.open(self.path, 'rb'))
+  file:seek('set', self.offset)
+  local text = file:read('*a')
+  file:close()
+  for line in text:gmatch('([^\n]*)\n') do
+    self.offset = self.offset + #line + 1
     -- A line cut short by a crash is worth less than the rest of the history.
     local ok, event = pcall(vim.json.decode, line)
     if ok and type(event) == 'table' and event.k then
       list[#list + 1] = event
     end
-  end
-  if file then
-    file:close()
   end
   if #list > LIMIT then
     local map, cut, folded = { foggy = {}, rules = {}, unopened = 0 }, #list - LIMIT / 2, 0
@@ -105,9 +112,9 @@ function Timeline:events()
     end
     out:close()
     assert(vim.uv.fs_rename(tmp, self.path))
-    stamp = store.stamp(self.path)
+    stat = assert(vim.uv.fs_stat(self.path))
+    self.list, self.offset, self.inode = list, stat.size, stat.ino
   end
-  self.list, self.stamp = list, stamp
   return list
 end
 
@@ -162,20 +169,62 @@ function Timeline:map(at)
 end
 
 ---Where in the timeline something was found.
----@param time integer
----@return FogBatch|nil
----@return integer|nil step
-function Timeline:find(time)
-  local list, found, number = self:events(), nil, nil
-  for _, batch in ipairs(self:batches()) do
+---@return fun(time: number|nil): FogBatch|nil, integer|nil locate the batch, and the step if one is known
+function Timeline:locator()
+  local list = self:events()
+  if self.locate and self.located == list and self.seen == #list then
+    return self.locate
+  end
+  local batches, hits = self:batches(), {}
+  for _, batch in ipairs(batches) do
     for step, at in ipairs(batch.steps) do
-      -- Steps within one second are told apart by nothing, the last one wins.
-      if list[at].t == time then
-        found, number = batch, step
-      end
+      hits[list[at].t] = { batch, step }
     end
   end
-  return found, number
+  self.located, self.seen = list, #list
+  self.locate = function(time)
+    if not time then
+      return nil
+    end
+    local hit = hits[time]
+    for i = #batches, 1, -1 do
+      if hit then
+        break
+      elseif i == 1 or batches[i].from < time then
+        hit = { batches[i] }
+        hits[time] = hit
+      end
+    end
+    return hit[1], hit[2]
+  end
+  return self.locate
+end
+
+---Tells batches apart by age. The latest of them is 0, older ones go toward 1,
+---in steps that can be seen for as long as there are only a few.
+---@param times table<number, any> when the things on display were found
+---@return fun(time: number|nil): number, integer|nil shade age, and number of the batch
+---@return integer[] batches on display, latest first
+function Timeline:shades(times)
+  local locate, ages, order = self:locator(), {}, {}
+  for time in pairs(times) do
+    local batch = locate(time)
+    if batch and not ages[batch.index] then
+      ages[batch.index] = 0
+      order[#order + 1] = batch.index
+    end
+  end
+  table.sort(order, function(a, b)
+    return a > b
+  end)
+  for rank, index in ipairs(order) do
+    ages[index] = math.floor((rank - 1) * math.min(STEP, 1 / math.max(1, #order - 1)) * GRADES + 0.5) / GRADES
+  end
+  return function(time)
+    local batch = locate(time)
+    return batch and ages[batch.index] or 0, batch and batch.index
+  end,
+    order
 end
 
 return M

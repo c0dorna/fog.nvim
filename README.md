@@ -95,6 +95,7 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog ack` | Acknowledge the block under the cursor, or the selected lines |
 | `:Fog ack file` / `:Fog ack all` | Acknowledge what you have seen in the file or project |
 | `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines and unopened files included |
+| `:Fog ack batch` / `:Fog ack batch 1-4 7` | Acknowledge what you have seen of the batch under the cursor, or of those you name |
 | `:Fog undo` | Take the last acknowledgement back, again for the one before it |
 | `:Fog undiscover` | Take the discovery of this block or the selected lines back. Add `file` or `all` for more |
 | `:Fog status` | Explain the line under the cursor, or the selected lines: state, when it was found, discovered and acknowledged, author, commit, what is left. Also shows live what the plugin is doing |
@@ -130,6 +131,16 @@ History comes in batches. A batch is everything between two acknowledgements:
 each time new code appears is a step of it, and the acknowledgement is its end.
 `:Fog timeline` lists them, and the minimap shows the map as it was at any step.
 
+Colours tell batches apart wherever the fog is drawn. The hue is whoever wrote
+the code. The brightness is the age: the latest batch with something left is the
+brightest, and older ones fade toward the background. Once you are familiar with
+the older ones, `:Fog ack batch 1-4` takes them out of the way, and so does `a`
+on a batch in the timeline.
+
+`:Fog status` lists everything the batch under the cursor changed, step by step.
+The change you are looking at has a colour of its own, in the list and in the
+text, next to the others in the colour of the batch.
+
 ### Minimap
 
 Every place left to explore, as a tree, with the same signs and colours. Files
@@ -139,8 +150,8 @@ nobody ever opened are counted per directory and listed once unfolded.
 |---|---|
 | `<CR>` | Go there |
 | `o`, `<Tab>` | Fold or unfold |
-| `a` | Acknowledge what was seen below this node |
-| `A` | Acknowledge everything below this node |
+| `a` | Acknowledge what was seen below this node, or of this batch in the timeline |
+| `A` | Acknowledge everything below this node, or of this batch |
 | `u` | Take the last acknowledgement back |
 | `U` | Undiscover what was discovered below this node |
 | `r` | Sync |
@@ -161,6 +172,7 @@ require('fog-of-war').setup({
   signs = { undiscovered = '▓', discovered = '░', priority = 20 },
 
   color = '#e0af68',                       -- you, and anything not committed yet
+  selected = '#4fd6ff',                    -- what the status window is about
   me = {},                                 -- your emails besides git's user.email
   contributors = {
     enabled = true,                        -- false paints everybody with `color`
@@ -181,8 +193,8 @@ looks the same in every repository. Uncommitted content has no author yet and
 uses your own colour.
 
 **With iris.nvim the fog can be made of any of its effects.** `effects` receives
-the contributor's colour and returns what to do to the background. Calm water
-instead of mist:
+the contributor's colour, faded for older batches, and returns what to do to the
+background. Calm water instead of mist:
 
 ```lua
 effects = function(color)

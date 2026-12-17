@@ -552,13 +552,30 @@ function M.status(opts)
 end
 
 ---Acknowledges lines: they become part of the code and lose every indicator.
----@param scope? 'hunk'|'file'|'all' defaults to the block under the cursor
----@param opts? { unseen?: boolean, range?: integer[] } `unseen` includes what was never on screen
+---@param scope? 'hunk'|'file'|'all'|'batch' defaults to the block under the cursor
+---@param opts? { unseen?: boolean, range?: integer[], batches?: table<integer, boolean> }
+---`unseen` includes what was never on screen, `batches` defaults to those in the range or under the cursor
 function M.ack(scope, opts)
   opts = opts or {}
-  local buf, p = api.nvim_get_current_buf(), here()
+  local buf, p = api.nvim_get_current_buf(), here(minimap.project())
   if not p then
     return
+  end
+  if scope == 'batch' then
+    local row = api.nvim_win_get_cursor(0)[1]
+    local batches = opts.batches
+      or view.batches(buf, opts.range and opts.range[1] or row, opts.range and opts.range[2] or row)
+    local numbers = vim.tbl_keys(batches)
+    if #numbers == 0 then
+      return say('nothing here belongs to a batch, :Fog timeline lists them')
+    end
+    table.sort(numbers)
+    return say(
+      ('batch %s: %s'):format(
+        table.concat(numbers, ', '),
+        status.acknowledged(p:acknowledge(nil, opts.unseen == true, batches))
+      )
+    )
   end
   if opts.range or scope == nil or scope == 'hunk' then
     local rows = {}
@@ -580,6 +597,13 @@ function M.ack(scope, opts)
     return say('this buffer is not a file')
   end
   say(status.acknowledged(p:acknowledge(scope == 'file' and attached.rel or nil, opts.unseen == true)))
+end
+
+---Numbers of the batches with something left, latest first.
+---@return integer[]
+function M.batches()
+  local p = M.current()
+  return p and select(2, p:shades()) or {}
 end
 
 ---Takes the last acknowledgement back. Again for the one before it.

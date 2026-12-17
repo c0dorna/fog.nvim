@@ -62,12 +62,16 @@ local function pick_slot(email)
   for _, author in pairs(registry) do
     taken[author.slot] = true
   end
-  local own = color.hue(config.options.color)
+  local own, selected = color.hue(config.options.color), color.hue(config.options.selected)
+  ---How far a slot is from a colour that means something else.
+  local function gap(slot, hue)
+    local distance = math.abs(slot_hue(slot) - hue)
+    return math.min(distance, 360 - distance)
+  end
   local first = hash(email) % SLOTS
   for step = 0, SLOTS - 1 do
     local slot = (first + step * STRIDE) % SLOTS
-    local gap = math.abs(slot_hue(slot) - own)
-    if not taken[slot] and math.min(gap, 360 - gap) >= 360 / HUES then
+    if not taken[slot] and math.min(gap(slot, own), gap(slot, selected)) >= 360 / HUES then
       return slot
     end
   end

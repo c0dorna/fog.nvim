@@ -18,6 +18,22 @@ describe('paint', function()
     end
   end)
 
+  it('fades older batches, and keeps contributors and the selection apart', function()
+    local function sum(group)
+      local bg = vim.api.nvim_get_hl(0, { name = group }).bg
+      return bit.rshift(bg, 16) + bit.band(bit.rshift(bg, 8), 255) + bit.band(bg, 255)
+    end
+    local last = math.huge
+    for age = 0, 1, 0.25 do
+      local line = sum(paint.groups('local', age).line)
+      assert.is_true(line < last, 'age ' .. age)
+      last = line
+    end
+    assert.is_true(last > 0x20 * 3)
+    assert.are_not.equal(paint.groups('jane@example.com', 0.5).sign, paint.groups('local', 0.5).sign)
+    assert.are_not.equal(paint.selected().line, paint.groups('local').line)
+  end)
+
   it('reads a terminal background reply', function()
     assert.equal('#1a1b26', paint.parse_osc11('\027]11;rgb:1a1a/1b1b/2626'))
     assert.equal('#ff0080', paint.parse_osc11('\027]11;rgb:ff/00/80\027\\'))

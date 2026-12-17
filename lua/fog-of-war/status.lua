@@ -16,6 +16,10 @@ local api = vim.api
 -- Milliseconds between two looks at how far the background work is.
 local INTERVAL = 100
 local BAR = 12
+-- How many changes of a batch are listed around the one in question.
+local LISTED = 12
+-- And how far from the cursor lines are pointed out.
+local AROUND = 500
 
 local NAMES = { [align.UNSEEN] = 'undiscovered', [align.SEEN] = 'discovered' }
 
@@ -189,18 +193,19 @@ end
 ---When a line went from one state to the next.
 ---@param project FogProject
 ---@param mark FogMark
+---@param group string|nil highlight of its batch
 ---@return table[] lines
-local function history(project, mark)
+local function history(project, mark, group)
   local out = {}
   if mark.w then
     out[#out + 1] = field('Written', { M.date(mark.w) .. ', here' })
   end
   if mark.n then
-    local batch, step = project.timeline:find(mark.n)
+    local batch, step = project.timeline:locator()(mark.n)
     out[#out + 1] = field(
       'Found',
       { M.date(mark.n) },
-      { batch and ('  batch %d, step %d'):format(batch.index, step) or '', 'Comment' }
+      { batch and ('  batch %d%s'):format(batch.index, step and ', step ' .. step or '') or '', group or 'Comment' }
     )
   end
   if mark.d then
@@ -230,11 +235,70 @@ local function latest(mark)
   return mark.n and 'found ' .. M.date(mark.n) or ''
 end
 
+---The steps of a batch and where its changes are, with the one in question
+---pointed out.
+---@param project FogProject
+---@param index integer
+---@param rel string
+---@param first integer rows on disk
+---@param last integer
+---@return table[] lines
+local function batch_lines(project, index, rel, first, last)
+  local shade, order = project:shades()
+  local locate, places, unopened = project.timeline:locator(), project:places(index, rel)
+  local list, chosen, when, steps, left, lead = {}, nil, nil, 0, 0, places[1] or {}
+  for _, place in ipairs(places) do
+    local here = place.path == rel and place.first <= last and first <= place.last
+    local step = select(2, locate(place.n))
+    if place.n ~= when then
+      when, steps = place.n, steps + 1
+      list[#list + 1] = { { ('        %s  %s'):format(M.date(when), step and 'step ' .. step or 'before'), 'Comment' } }
+    end
+    local glyph, group = paint.sign(place.a, place.s, (shade(place.n)))
+    glyph, left = place.s == align.KNOWN and '✓' or glyph, left + (place.s ~= align.KNOWN and 1 or 0)
+    group = here and paint.selected().sign or group
+    list[#list + 1] = {
+      {
+        ('        %s %s %s  %s'):format(here and '▶' or ' ', glyph, place.path, span(place.first, place.last)),
+        group,
+      },
+    }
+    if here and not chosen then
+      chosen, lead = #list, place
+    end
+  end
+  local from = math.max(1, math.min((chosen or 1) - math.floor(LISTED / 2), #list - LISTED + 1))
+  local to = math.min(#list, from + LISTED - 1)
+  local group = select(2, paint.sign(lead.a, align.UNSEEN, (shade(lead.n))))
+  local out = {
+    field('Batch', { tostring(index), group }, {
+      ('  %s in %s, %d not acknowledged%s'):format(
+        M.plural(#places, 'change'),
+        M.plural(steps, 'step'),
+        left,
+        order[1] == index and ', the latest' or ''
+      ),
+    }),
+  }
+  if from > 1 then
+    out[#out + 1] = { { ('          %d more above'):format(from - 1), 'Comment' } }
+  end
+  vim.list_extend(out, vim.list_slice(list, from, to))
+  if to < #list then
+    out[#out + 1] = { { ('          %d more below'):format(#list - to), 'Comment' } }
+  end
+  if unopened > 0 then
+    out[#out + 1] = { { ('          %s never opened'):format(M.plural(unopened, 'file')), 'Comment' } }
+  end
+  return out
+end
+
 ---Awaits everything there is to say about some rows of a buffer.
 ---@param buf integer
 ---@param first integer
 ---@param last integer
 ---@return table[] lines chunks, as `popup.show` takes them
+---@return table<integer, integer> rows what it is about, with the state of each
 function M.describe(buf, first, last)
   local attached = view.buffers[buf]
   local project, rel = attached.project, attached.rel
@@ -247,7 +311,19 @@ function M.describe(buf, first, last)
   end
   local text = view.text(buf)
   local marks = project:marks(rel, text)
-  local hunks, out = align.hunks(marks), {}
+  local hunks, out, shade = align.hunks(marks), {}, project:shades()
+  local from, to, chosen, batches = first, last, {}, {}
+  for _, hunk in ipairs(first == last and align.hunks(marks, true) or {}) do
+    if hunk.first <= first and first <= hunk.last then
+      from, to = hunk.first, hunk.last
+    end
+  end
+  for row = math.max(from, first - AROUND), math.min(to, last + AROUND) do
+    local batch = marks[row] and select(2, shade(marks[row].n))
+    if batch then
+      chosen[row], batches[batch] = marks[row].s, true
+    end
+  end
 
   local rows, counts = {}, { [0] = 0, 0, 0 }
   for row = first, last do
@@ -271,14 +347,17 @@ function M.describe(buf, first, last)
         { (origin[first] or mark) and ': nothing to do here' or ': typed here, not saved yet' },
       }
     else
-      local glyph, group = paint.sign(mark.a, mark.s)
+      local glyph, group = paint.sign(mark.a, mark.s, (shade(mark.n)))
       local seen = mark.s == align.SEEN
       out[1] = {
         { glyph .. (seen and ' Discovered' or ' Undiscovered'), group },
         { seen and ': seen, not acknowledged yet' or ': new, not looked at yet' },
       }
     end
-    vim.list_extend(out, mark and history(project, mark) or {})
+    vim.list_extend(
+      out,
+      mark and history(project, mark, select(2, paint.sign(mark.a, align.UNSEEN, (shade(mark.n))))) or {}
+    )
     if project:is_whole(rel) then
       out[#out + 1] = field('Note', { 'binary, empty or very large, so the whole file is one place' })
     end
@@ -314,10 +393,17 @@ function M.describe(buf, first, last)
     for _, row in ipairs(rows) do
       local mark, commit = marks[row], by[row]
       local when = latest(mark)
-      if place and place.last == row - 1 and place.s == mark.s and place.commit == commit and place.when == when then
+      if
+        place
+        and place.last == row - 1
+        and place.s == mark.s
+        and place.n == mark.n
+        and place.commit == commit
+        and place.when == when
+      then
         place.last = row
       else
-        place = { first = row, last = row, s = mark.s, a = mark.a, commit = commit, when = when }
+        place = { first = row, last = row, s = mark.s, a = mark.a, n = mark.n, commit = commit, when = when }
         out[#out + 1] = place
       end
     end
@@ -325,13 +411,15 @@ function M.describe(buf, first, last)
       local commit = out[i].commit
       local glyph, group = ' ', nil
       if out[i].s ~= align.KNOWN then
-        glyph, group = paint.sign(out[i].a, out[i].s)
+        glyph, group = paint.sign(out[i].a, out[i].s, (shade(out[i].n)))
       end
+      local batch = select(2, shade(out[i].n))
       out[i] = {
         { ('%s %s'):format(glyph, span(out[i].first, out[i].last)), group },
         { '  ' .. (commit and person(project, commit) or project.git and 'not committed yet' or '') },
         { commit and '  ' .. reference(commit) or '', 'Comment' },
         { out[i].when ~= '' and '  ' .. out[i].when or '' },
+        { batch and '  batch ' .. batch or '', group },
       }
     end
   end
@@ -363,12 +451,23 @@ function M.describe(buf, first, last)
     local command = first == last and ':Fog ack' or (':%d,%dFog ack'):format(first, last)
     out[#out + 1] = field(counts[align.UNSEEN] > 0 and '' or 'Next', { command, 'Function' }, { ' makes it known' })
   end
+  local batch = next(batches)
+  if batch and next(batches, batch) == nil then
+    local lit = vim.tbl_keys(chosen)
+    table.sort(lit)
+    if counts[align.UNSEEN] + counts[align.SEEN] > 0 then
+      out[#out + 1] = field('', { ':Fog ack batch', 'Function' }, { ' does so for all of batch ' .. batch })
+    end
+    -- Where these rows are on disk, which is what the list goes by.
+    local top, bottom = origin[lit[1]] or lit[1], origin[lit[#lit]] or lit[#lit]
+    vim.list_extend(out, batch_lines(project, batch, rel, top, bottom))
+  end
   if project.tx then
     out[#out + 1] = field('Note', { ':Fog begin is open, so what you save here is new content' })
   elseif writers.active(project.root) then
     out[#out + 1] = field('Note', { 'something outside Neovim is writing in this project' })
   end
-  return out
+  return out, chosen
 end
 
 ---What there is to say where there is no line to explain.
@@ -395,9 +494,12 @@ end
 
 ---@class FogStatus
 ---@field project FogProject
+---@field title string
 ---@field win integer
+---@field buf integer
 ---@field facts table[]
----@field ask fun(): table[] awaits the facts
+---@field rows table<integer, integer>|nil what they are about
+---@field ask fun(): table[], table<integer, integer>|nil awaits both
 ---@field asking boolean
 ---@field again boolean
 
@@ -405,10 +507,20 @@ end
 local open
 local clock = assert(vim.uv.new_timer())
 
+function M.close()
+  clock:stop()
+  if open then
+    view.select(open.buf, nil)
+    if api.nvim_win_is_valid(open.win) then
+      api.nvim_win_close(open.win, true)
+    end
+  end
+  open = nil
+end
+
 local function render()
   if not open or not api.nvim_win_is_valid(open.win) then
-    open = nil
-    return clock:stop()
+    return M.close()
   end
   popup.update(open.win, vim.list_extend(vim.list_slice(open.facts), M.progress(open.project)))
 end
@@ -425,12 +537,13 @@ function M.refresh(project)
   end
   shown.asking, shown.again = true, false
   git.spawn(function()
-    shown.facts = shown.ask()
+    shown.facts, shown.rows = shown.ask()
   end, function(ok, err)
     shown.asking = false
     if not ok then
       git.report(err)
     elseif open == shown then
+      view.select(shown.buf, shown.rows)
       render()
       if shown.again then
         M.refresh(project)
@@ -439,27 +552,34 @@ function M.refresh(project)
   end)
 end
 
-function M.close()
-  clock:stop()
-  if open and api.nvim_win_is_valid(open.win) then
-    api.nvim_win_close(open.win, true)
-  end
-  open = nil
-end
-
 ---@param project FogProject
 ---@param title string
 ---@param ask fun(): table[]
 local function show(project, title, ask)
   local buf = api.nvim_get_current_buf()
   git.spawn(function()
-    local facts = ask()
+    local facts, rows = ask()
     -- The answer took a moment; it is of no use over another file.
     if api.nvim_get_current_buf() ~= buf then
       return
     end
+    -- The same question again moves into the window that is there.
+    if open and (open.buf ~= buf or open.title ~= title) then
+      M.close()
+    end
     local win = popup.show(title, vim.list_extend(vim.list_slice(facts), M.progress(project)))
-    open = { project = project, win = win, facts = facts, ask = ask, asking = false, again = false }
+    open = {
+      project = project,
+      title = title,
+      win = win,
+      buf = buf,
+      facts = facts,
+      rows = rows,
+      ask = ask,
+      asking = false,
+      again = false,
+    }
+    view.select(buf, rows)
     clock:start(INTERVAL, INTERVAL, vim.schedule_wrap(render))
   end)
 end

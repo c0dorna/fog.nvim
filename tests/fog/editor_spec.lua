@@ -553,6 +553,80 @@ describe('editor', function()
     popup('0 undiscovered, 1 discovered, 0 files never opened')
   end)
 
+  ---Two batches: a discovered line of the first, an undiscovered one of the second.
+  local function two_batches()
+    start()
+    h.write(root .. '/a.txt', { 'old', '1', '2', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    view.reveal()
+    h.write(root .. '/deep/er/b.txt', { 'b', 'other' })
+    vim.cmd('Fog sync')
+    h.wait(function()
+      return #p:fog() == 2
+    end)
+    settle()
+    -- Any acknowledgement ends a batch.
+    p:acknowledge('deep/er/b.txt', true)
+    h.write(root .. '/a.txt', { 'old', '1', '2', 'new', '3' })
+    vim.o.autoread = true
+    vim.cmd.checktime()
+    vim.cmd('Fog sync')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    settle()
+  end
+
+  it('colours batches by age, and acknowledges them by number', function()
+    two_batches()
+    local group = {}
+    for _, mark in ipairs(marks()) do
+      group[mark[2] + 1] = mark[4].sign_hl_group
+    end
+    assert.equal(paint.groups('local', 0).sign, group[4])
+    assert.equal(paint.groups('local', 0.25).seen, group[1])
+    assert.same({ '2', '3' }, vim.fn.getcompletion('Fog ack batch ', 'cmdline'))
+    vim.cmd('Fog timeline')
+    local list = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+    assert.truthy(list:find('batch 3 ▓1  ', 1, true))
+    assert.truthy(list:find('\nbatch 2 ░1  ', 1, true))
+    vim.fn.search('^batch 2')
+    api.nvim_feedkeys('a', 'x', false)
+    assert.truthy(table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n'):find('\nbatch 2  ', 1, true))
+    api.nvim_feedkeys('q', 'x', false)
+    assert.equal('...1.', h.states(p, 'a.txt', 5))
+    vim.cmd('Fog undo')
+    assert.equal('2..1.', h.states(p, 'a.txt', 5))
+    api.nvim_win_set_cursor(0, { 4, 0 })
+    vim.cmd('Fog! ack batch')
+    assert.equal('2....', h.states(p, 'a.txt', 5))
+    vim.cmd('Fog ack batch 1-9')
+    assert.same({}, p:fog())
+  end)
+
+  it('points out the change in question, next to the rest of its batch', function()
+    two_batches()
+    local function pointed()
+      return vim.tbl_map(function(mark)
+        return mark[2] + 1
+      end, api.nvim_buf_get_extmarks(0, api.nvim_create_namespace('fog-of-war-selected'), 0, -1, {}))
+    end
+    api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd('Fog status')
+    local text = popup('Batch   2')
+    assert.truthy(text:find('2 changes in 2 steps, 1 not acknowledged', 1, true))
+    assert.truthy(text:find('step 1\n        ▶ ░ a.txt  1\n', 1, true))
+    assert.truthy(text:find('step 2\n          ✓ deep/er/b.txt  2\n', 1, true))
+    assert.same({ 1 }, pointed())
+    api.nvim_win_close(vim.b.lsp_floating_preview, true)
+    h.wait(function()
+      return #pointed() == 0
+    end)
+  end)
+
   it('explains a selection, place by place', function()
     start()
     h.write(root .. '/a.txt', { 'jane', '1', '2', '3' })
@@ -715,7 +789,7 @@ describe('editor', function()
     assert.same({ 'status', 'sync' }, complete('Fog s'))
     assert.same({ 'ack' }, complete('Fog help a'))
     assert.same({ 'undiscover', 'undo' }, complete('Fog und'))
-    assert.same({ 'all', 'file', 'hunk' }, complete('1,2Fog! ack '))
+    assert.same({ 'all', 'batch', 'file', 'hunk' }, complete('1,2Fog! ack '))
     assert.same({}, complete('Fog help ack '))
   end)
 end)

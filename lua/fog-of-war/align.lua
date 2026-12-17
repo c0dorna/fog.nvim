@@ -133,6 +133,7 @@ end
 ---@field last integer
 ---@field s integer
 ---@field a string|nil
+---@field n number|nil when it was found, which tells its batch
 
 ---Groups rows that follow each other and satisfy `same`.
 ---@param marks table<integer, FogMark>
@@ -152,18 +153,20 @@ local function group(marks, same)
   return out
 end
 
----Consecutive lines in the fog sharing a state and an author, in order.
+---Consecutive lines in the fog sharing a state, an author and when they were
+---found, in order.
 ---@param marks table<integer, FogMark>
+---@param known? boolean also lines that are out of the fog
 ---@return FogHunk[]
-function M.hunks(marks)
+function M.hunks(marks, known)
   local out = {}
   for _, run in
     ipairs(group(marks, function(a, b)
-      return a.s == b.s and a.a == b.a
+      return a.s == b.s and a.a == b.a and a.n == b.n
     end))
   do
-    if run.mark.s ~= M.KNOWN then
-      out[#out + 1] = { first = run.first, last = run.last, s = run.mark.s, a = run.mark.a }
+    if known or run.mark.s ~= M.KNOWN then
+      out[#out + 1] = { first = run.first, last = run.last, s = run.mark.s, a = run.mark.a, n = run.mark.n }
     end
   end
   return out

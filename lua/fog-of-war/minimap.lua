@@ -21,6 +21,7 @@ local CROWDED = 200
 ---@field hunk? FogHunk
 ---@field counts integer[] lines per state
 ---@field authors table<string, integer>[] lines per author, per state
+---@field latest number[] when the last of it was found, per state
 ---@field unopened? integer files nobody opened
 ---@field never? boolean a file nobody opened
 ---@field new? boolean the step on display brought something to it
@@ -52,6 +53,7 @@ function M.tree(fog, unopened, new)
       index = {},
       counts = { 0, 0 },
       authors = { {}, {} },
+      latest = { 0, 0 },
       unopened = 0,
     }
   end
@@ -85,6 +87,7 @@ function M.tree(fog, unopened, new)
       table.insert(at.children, { name = '', path = file.path, hunk = hunk })
       for _, parent in ipairs(trail) do
         parent.counts[hunk.s] = parent.counts[hunk.s] + size
+        parent.latest[hunk.s] = math.max(parent.latest[hunk.s], hunk.n or 0)
         parent.authors[hunk.s][key] = (parent.authors[hunk.s][key] or 0) + size
       end
     end
@@ -170,7 +173,18 @@ end
 ---One line per batch and step, the latest first.
 local function render_timeline()
   local lines, rows, spans = {}, {}, {}
-  local events = open.project.timeline:events()
+  open.stops = open.project.timeline:stops()
+  local events, left = open.project.timeline:events(), {}
+  local shade = open.project:shades()
+  for _, file in ipairs(open.project:fog()) do
+    for _, hunk in ipairs(file.hunks) do
+      local age, index = shade(hunk.n)
+      if index then
+        left[index] = left[index] or { 0, 0, age = age }
+        left[index][hunk.s] = left[index][hunk.s] + hunk.last - hunk.first + 1
+      end
+    end
+  end
   local function add(node, ...)
     local text = ''
     for _, chunk in ipairs({ ... }) do
@@ -179,11 +193,23 @@ local function render_timeline()
     end
     lines[#lines + 1], rows[#lines + 1] = text, node
   end
+  ---The name of a batch in its colour, and how many lines of it are left.
+  local function name(batch)
+    local rest = left[batch.index]
+    local chunks = { { ('batch %d'):format(batch.index), rest and paint.groups(nil, rest.age).sign or 'Title' } }
+    for state = 1, rest and 2 or 0 do
+      if rest[state] > 0 then
+        local glyph, group = paint.sign(nil, state, rest.age)
+        chunks[#chunks + 1] = { (' %s%d'):format(glyph, rest[state]), group }
+      end
+    end
+    return unpack(chunks)
+  end
   local last
   local batches = open.project.timeline:batches()
   if #batches > 1 and #batches[#batches].steps == 0 then
     add(
-      { stop = #open.stops + 1 },
+      { stop = #open.stops + 1, batch = batches[#batches].index },
       { ('batch %d'):format(batches[#batches].index), 'Title' },
       { '  nothing new yet', 'Comment' }
     )
@@ -193,11 +219,10 @@ local function render_timeline()
     local batch, event = stop.batch, events[stop.at]
     if batch ~= last then
       last = batch
-      add(
-        { stop = i },
-        { ('batch %d'):format(batch.index), 'Title' },
-        { os.date('  %Y-%m-%d', event.t) .. (batch.ack and '' or ', not acknowledged yet'), 'Comment' }
-      )
+      local chunks = { name(batch) }
+      chunks[#chunks + 1] =
+        { os.date('  %Y-%m-%d', math.floor(event.t)) .. (batch.ack and '' or ', still open'), 'Comment' }
+      add({ stop = i, batch = batch.index }, unpack(chunks))
     end
     local what = {
       visit = ('first visit, %d files'):format(event.c or 0),
@@ -208,8 +233,8 @@ local function render_timeline()
         .. M.plural(event.c or 0, 'file'),
     }
     add(
-      { stop = i },
-      { '  ' .. os.date('%m-%d %H:%M', event.t), 'LineNr' },
+      { stop = i, batch = batch.index },
+      { '  ' .. os.date('%m-%d %H:%M', math.floor(event.t)), 'LineNr' },
       { stop.step and ('  %d  '):format(stop.step) or '  ✓  ', stop.step and 'Number' or 'Comment' },
       { what[event.k] or event.k }
     )
@@ -217,7 +242,7 @@ local function render_timeline()
   if #lines == 0 then
     add(nil, { 'Nothing has happened yet.', 'Comment' })
   end
-  return lines, rows, spans, ' fog timeline ', ' <CR> show  t now  q close '
+  return lines, rows, spans, ' fog timeline ', ' <CR> show  a A ack batch  t now  q close '
 end
 
 ---@param node FogNode
@@ -231,17 +256,23 @@ local function render_map()
   local project, past = open.project, open.mode == 'past'
   local stop = past and open.stops[open.stop]
   local fog, unopened, event
+  local shade = project:shades()
   if stop then
     local map = project.timeline:map(stop.at)
     event, fog = project.timeline:events()[stop.at], {}
+    local times = {}
     for path, hunks in vim.spairs(map.foggy) do
+      for _, h in ipairs(hunks) do
+        times[h[5] or 0] = (h[5] or 0) ~= 0 or nil
+      end
       fog[#fog + 1] = {
         path = path,
         hunks = vim.tbl_map(function(h)
-          return { first = h[1], last = h[2], s = h[3], a = h[4] ~= 0 and h[4] or nil }
+          return { first = h[1], last = h[2], s = h[3], a = h[4] ~= 0 and h[4] or nil, n = h[5] ~= 0 and h[5] or nil }
         end, hunks),
       }
     end
+    shade = project.timeline:shades(times)
     unopened = { count = map.unopened }
   else
     fog, unopened = project:fog(), project:unopened()
@@ -257,7 +288,7 @@ local function render_map()
     local row, indent = #lines, (' '):rep(depth * 2)
     if node.hunk then
       local hunk = node.hunk
-      local glyph, group = paint.sign(hunk.a, hunk.s)
+      local glyph, group = paint.sign(hunk.a, hunk.s, (shade(hunk.n)))
       local range = hunk.first == hunk.last and tostring(hunk.first) or hunk.first .. '-' .. hunk.last
       -- The text of back then is not kept, and the lines have moved since.
       lines[row + 1] = ('%s%s %s  %s'):format(indent, glyph, range, past and '' or preview(project, node, cache))
@@ -266,7 +297,7 @@ local function render_map()
       spans[#spans + 1] = { row, at + 1, at + 1 + #range, 'LineNr' }
       spans[#spans + 1] = { row, at + 1 + #range, #lines[row + 1], 'Comment' }
       if hunk.s == align.UNSEEN then
-        spans[#spans + 1] = { row, line = paint.groups(hunk.a).line }
+        spans[#spans + 1] = { row, line = paint.groups(hunk.a, (shade(hunk.n))).line }
       end
       if authors.visible(hunk.a) ~= authors.LOCAL then
         spans[#spans + 1] = { row, name = authors.name(hunk.a), group = group }
@@ -274,7 +305,7 @@ local function render_map()
       rows[row + 1] = node
       return
     elseif node.never then
-      local glyph, group = paint.sign(nil, align.UNSEEN)
+      local glyph, group = paint.sign(nil, align.UNSEEN, (shade(project:rule(node.path).n)))
       lines[row + 1] = ('%s%s %s'):format(indent, glyph, node.name)
       spans[#spans + 1] = { row, #indent, #indent + #glyph, group }
       rows[row + 1] = node
@@ -290,7 +321,7 @@ local function render_map()
     spans[#spans + 1] = { row, #indent, #lines[row + 1], node.file and 'Normal' or 'Directory' }
     for state = 1, 2 do
       if node.counts[state] > 0 then
-        local glyph, group = paint.sign(main_author(node.authors[state]), state)
+        local glyph, group = paint.sign(main_author(node.authors[state]), state, (shade(node.latest[state])))
         local label = (' %s%d'):format(glyph, node.counts[state])
         spans[#spans + 1] = { row, #lines[row + 1], #lines[row + 1] + #label, group }
         lines[row + 1] = lines[row + 1] .. label
@@ -502,7 +533,9 @@ end
 ---@param unseen boolean
 local function acknowledge(unseen)
   local node = current()
-  if not node or open.mode ~= 'now' then
+  if node and node.batch and open.mode == 'timeline' then
+    return require('fog-of-war').ack('batch', { unseen = unseen, batches = { [node.batch] = true } })
+  elseif not node or open.mode ~= 'now' then
     return
   end
   local left

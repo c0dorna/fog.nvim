@@ -1,4 +1,5 @@
----Highlight groups, one set per contributor, derived from the live background.
+---Highlight groups, one set per contributor and age, derived from the live
+---background. The hue says who, the brightness how recent the batch is.
 ---With iris.nvim around, also the colour of any single cell of moving fog.
 local M = {}
 
@@ -8,7 +9,9 @@ local color = require('fog-of-war.color')
 local config = require('fog-of-war.config')
 
 -- How much of the contributor is in the background of an undiscovered line.
-local TINT = 0.16
+local TINT = 0.22
+-- How much of the colour the oldest batch has lost.
+local FADED = 0.72
 -- Cells are sampled as if every window had this size, so the fog does not jump
 -- when a window is resized.
 local WIDTH, HEIGHT = 120, 40
@@ -79,62 +82,93 @@ function M.on_response(response)
   return true
 end
 
+---@param key string|nil
+---@param age number|nil 0 for the latest batch, up to 1, see `FogTimeline:shades`
+---@return FogRgb
+local function shade(key, age)
+  return color.mix(color.parse(authors.color(key)), color.parse(M.background()), (age or 0) * FADED)
+end
+
 ---@param key string|nil contributor, as marks store it
-function M.groups(key)
+---@param age? number
+function M.groups(key, age)
   key = authors.visible(key)
-  if defined[key] then
-    return defined[key]
+  local name = ('%s %g'):format(key, age or 0)
+  if defined[name] then
+    return defined[name]
   end
-  local id = key == authors.LOCAL and 'Local' or vim.fn.sha256(key):sub(1, 10)
-  local tint, base = color.parse(authors.color(key)), color.parse(M.background())
+  local id = (key == authors.LOCAL and 'Local' or vim.fn.sha256(key):sub(1, 10)) .. ('%02d'):format((age or 0) * 99)
+  local tint, base = shade(key, age), color.parse(M.background())
   local groups = { line = 'FogLine' .. id, sign = 'FogSign' .. id, seen = 'FogSeen' .. id }
   vim.api.nvim_set_hl(0, groups.line, { bg = color.format(color.mix(base, tint, TINT)) })
   vim.api.nvim_set_hl(0, groups.sign, { fg = color.format(tint) })
-  vim.api.nvim_set_hl(0, groups.seen, { fg = color.format(color.mix(tint, base, 0.45)) })
-  defined[key] = groups
+  vim.api.nvim_set_hl(0, groups.seen, { fg = color.format(color.mix(tint, base, 0.4)) })
+  defined[name] = groups
   return groups
+end
+
+---What the status window is about.
+---@return { line: string, sign: string }
+function M.selected()
+  if not defined.selected then
+    local tint, base = color.parse(config.options.selected), color.parse(M.background())
+    vim.api.nvim_set_hl(0, 'FogSelectedLine', { bg = color.format(color.mix(base, tint, 0.3)) })
+    vim.api.nvim_set_hl(0, 'FogSelected', { fg = config.options.selected, bold = true })
+    defined.selected = { line = 'FogSelectedLine', sign = 'FogSelected', seen = 'FogSelected' }
+  end
+  return defined.selected
 end
 
 ---The iris effects a contributor's fog is made of.
 ---@param key string|nil
+---@param age? number
 ---@return IrisEffect[]|nil nil for the plain tint
-function M.effects(key)
+function M.effects(key, age)
   key = authors.visible(key)
-  if effects[key] == nil then
-    effects[key] = false
+  local name = ('%s %g'):format(key, age or 0)
+  if effects[name] == nil then
+    effects[name] = false
     if config.options.effects ~= false and pcall(require, 'iris.fx') then
-      local ok, result = pcall(config.options.effects or require('fog-of-war.mist').effects, authors.color(key))
-      effects[key] = ok and result
+      local strength = 1 - (age or 0) * FADED
+      local ok, result
+      if config.options.effects then
+        ok, result = pcall(config.options.effects, color.format(shade(key, age)), strength)
+      else
+        ok, result = pcall(require('fog-of-war.mist').effects, authors.color(key), strength)
+      end
+      effects[name] = ok and result
       if not ok then
         vim.notify('fog-of-war: effects failed, using the plain tint: ' .. result, vim.log.levels.ERROR)
       end
     end
   end
-  return effects[key] or nil
+  return effects[name] or nil
 end
 
 ---Whether a contributor's fog changes over time.
 ---@param key string|nil
+---@param age? number
 ---@return boolean
-function M.moves(key)
+function M.moves(key, age)
   return config.options.animation.fps > 0
-    and vim.iter(M.effects(key) or {}):any(function(effect)
+    and vim.iter(M.effects(key, age) or {}):any(function(effect)
       return effect.animated == true
     end)
 end
 
 ---The colour of one cell of fog.
 ---@param key string|nil
+---@param age number|nil
 ---@param row integer 1-based
 ---@param col integer 1-based
 ---@param time number milliseconds
 ---@param wide? boolean the cell stretches to the end of the line, where a single spark would fill it
 ---@return FogRgb
-function M.sample(key, row, col, time, wide)
+function M.sample(key, age, row, col, time, wide)
   local iris = require('iris.color')
   ground = ground or color.parse(M.background())
   local sample = { color = ground, row = row, col = col, width = WIDTH, height = HEIGHT }
-  for _, effect in ipairs(M.effects(key) or {}) do
+  for _, effect in ipairs(M.effects(key, age) or {}) do
     local out = not (wide and effect.kind == 'point') and effect.fn(sample, { time = time, phase = 0 })
     if out and effect.kind == 'recolor' then
       sample.color = out
@@ -201,10 +235,11 @@ end
 ---Sign text and highlight for a state.
 ---@param key string|nil
 ---@param state integer
+---@param age? number
 ---@return string text
 ---@return string group
-function M.sign(key, state)
-  local groups = M.groups(key)
+function M.sign(key, state, age)
+  local groups = M.groups(key, age)
   if state == align.UNSEEN then
     return config.options.signs.undiscovered, groups.sign
   end
