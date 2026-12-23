@@ -34,11 +34,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # A dependency the tests run: pinned to a reviewed commit.
+      # A dependency the tests run: pinned to a reviewed commit, moved on by hand.
       - uses: actions/checkout@v4
         with:
-          repository: ${{ vars.IRIS_REPO || 'c0dorna/iris.nvim' }}
-          ref: ${{ vars.IRIS_REF }}
+          repository: c0dorna/iris.nvim
+          ref: 5229b9126972cfd29391f318d112712c45bfd71a
           path: .deps/iris.nvim
           persist-credentials: false
       - uses: rhysd/action-setup-vim@v1
