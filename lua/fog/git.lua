@@ -18,6 +18,15 @@ function M.held()
   M.longest = math.max(M.longest, (vim.uv.hrtime() - since) / 1e6)
 end
 
+---Runs `fn` off the clock: a message may wait at a prompt for as long as the
+---user takes, which is no work of the plugin.
+---@param fn fun(...)
+function M.aside(fn, ...)
+  local start = vim.uv.hrtime()
+  fn(...)
+  since = since and since + vim.uv.hrtime() - start
+end
+
 ---@param start fun(resume: fun(...))
 ---@return any ...
 function M.await(start)

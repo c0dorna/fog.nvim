@@ -625,6 +625,18 @@ describe('project', function()
     assert.equal('1', h.states(p, 'b.new', 1))
   end)
 
+  it('does not count the time a message waits for the user as a pause', function()
+    local git = require('fog.git')
+    local longest = git.longest
+    git.longest = 0
+    git.clock()
+    git.aside(vim.uv.sleep, 80)
+    git.held()
+    local measured = git.longest
+    git.longest = longest
+    assert.is_true(measured < 40, measured .. ' ms')
+  end)
+
   it('does not run git when no environment reaches the process', function()
     local git, system = package.loaded['fog.git'], vim.system
     package.loaded['fog.git'] = nil

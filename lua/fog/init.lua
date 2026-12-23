@@ -23,7 +23,7 @@ local SCAN_SHARE = 0.1
 
 ---@param message string
 local function say(message)
-  vim.notify('fog: ' .. message)
+  git.aside(vim.notify, 'fog: ' .. message)
 end
 
 ---The project of the current buffer, or of the working directory.
