@@ -3,6 +3,8 @@
 #
 #   fog begin  [dir]   about to write
 #   fog commit [dir]   done writing
+#   fog reload         load the plugin again in every running Neovim of yours,
+#                      after an update
 #
 # Content written while no instance is running needs no announcement: it is
 # found the next time one opens. `fog write on` and `fog write off` mean the
@@ -12,12 +14,18 @@ set -eu
 data=${FOG_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/fog-of-war}
 
 usage() {
-  echo 'usage: fog begin|commit [dir]' >&2
+  echo 'usage: fog begin|commit [dir] | fog reload' >&2
   exit 2
 }
 
 action=${1:-}
 [ $# -eq 0 ] || shift
+if [ "$action" = reload ]; then
+  plugin=$(cd "$(dirname "$0")/.." && pwd -P)
+  exec nvim --headless --clean --noplugin --cmd "set rtp^=$plugin" \
+    -c "lua io.stdout:write(('fog-of-war: told %d Neovim\\n'):format(require('fog-of-war.peers').reload(500)))" \
+    -c 'qa!'
+fi
 if [ "$action" = write ]; then
   case ${1:-} in
     on) action=begin ;;

@@ -330,6 +330,43 @@ describe('editor', function()
     assert.same({ ours }, asked)
   end)
 
+  it('reloads every Neovim from a shell, versions without reload included', function()
+    -- Its own runtime directory, so no other Neovim is found or told.
+    local run, data = vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.mkdir(run, 'p', 448)
+    -- The tests move into the project they make, so not from the working directory.
+    local plugin = vim.fs.root(debug.getinfo(1, 'S').source:sub(2), 'bin')
+    local env = { XDG_RUNTIME_DIR = run }
+    local old = vim.fn.jobstart(
+      { 'nvim', '--headless', '--clean', '--noplugin', '--cmd', 'set rtp^=' .. plugin },
+      { env = env }
+    )
+    local socket
+    h.wait(function()
+      socket = vim.fn.glob(run .. '/nvim.*', true, true)[1]
+      return socket ~= nil
+    end)
+    local channel = vim.fn.sockconnect('pipe', socket, { rpc = true })
+    -- What a version from before the reload command leaves loaded.
+    vim.rpcrequest(
+      channel,
+      'nvim_exec_lua',
+      "package.loaded['fog-of-war'] = { disable = function() end } "
+        .. "package.loaded['fog-of-war.config'] = { options = { data = ... } }",
+      { data }
+    )
+    local out = vim.fn.system({ 'env', 'XDG_RUNTIME_DIR=' .. run, plugin .. '/bin/fog', 'reload' })
+    local reloaded
+    h.wait(function()
+      reloaded = vim.rpcrequest(channel, 'nvim_exec_lua', "return package.loaded['fog-of-war'].reload ~= nil", {})
+      return reloaded
+    end)
+    vim.fn.chanclose(channel)
+    vim.fn.jobstop(old)
+    assert.equal('fog-of-war: told 1 Neovim\n', out)
+    assert.is_true(reloaded)
+  end)
+
   it('fogs what was saved while it was off', function()
     start()
     vim.cmd.edit('a.txt')

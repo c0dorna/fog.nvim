@@ -105,7 +105,7 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
 | `:Fog cover all` / `:Fog cover <rev>` | Start over: put the fog back over everything, or over what changed since `rev`. Asks first |
 | `:Fog sync` | Look for changes now and report them in one line |
 | `:Fog enable` / `disable` / `toggle` | Master switch |
-| `:Fog reload` / `:Fog! reload` | Load the plugin again after an update, here or in every open Neovim |
+| `:Fog reload` / `:Fog! reload` | Load the plugin again after an update, here or in every open Neovim. From a shell, `bin/fog reload` reaches every open Neovim too, older versions included |
 | `:Fog help [command]` | Show every command, or explain one |
 
 **A project you already know** starts covered like any other. `:Fog! ack all`

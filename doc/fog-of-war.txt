@@ -107,7 +107,9 @@ and commits. Binary, empty and very large files count as a single place.
 :Fog toggle
 
 :Fog[!] reload            Load the plugin again after an update, without a
-                          restart. [!] does so in every open Neovim.
+                          restart. [!] does so in every open Neovim of
+                          yours, older versions included. From a shell,
+                          `fog reload` does the same.
                                                                   *:Fog-reload*
 
 :Fog help [command]       Show every command, or explain one, in a split that

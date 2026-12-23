@@ -311,9 +311,12 @@ M.list = {
     usage = ':Fog[!] reload',
     brief = 'Load the plugin again after an update, without a restart',
     detail = {
-      'With ! in every Neovim of yours that is open. An announcement goes on, and',
-      'unsaved text stays yours. When the new version does not load, the old one',
-      'goes on.',
+      'With ! in every Neovim of yours that is open, also those running a version',
+      'from before this command. From a shell, `fog reload` does the same, which',
+      'helps when the editor at hand is too broken to take a command.',
+      '',
+      'An announcement goes on, and unsaved text stays yours. When the new version',
+      'does not load, the old one goes on.',
     },
     run = function(_, opts)
       fog().reload(opts.bang)

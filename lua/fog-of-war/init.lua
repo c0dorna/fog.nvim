@@ -380,46 +380,13 @@ function M.deactivate()
   _G.fog_of_war_kept = kept
 end
 
----Sockets of the other Neovims of this user. Whoever answers on one can run code
----here, so it has to be ours, in a directory where nobody else can put one.
----@return string[]
-local function peers()
-  local ok, servers = pcall(vim.fn.serverlist, { peer = true })
-  servers = ok and servers or vim.fn.glob(vim.fn.stdpath('run') .. '/nvim.*', true, true)
-  local uid = vim.uv.getuid and vim.uv.getuid()
-  return vim.tbl_filter(function(server)
-    local socket, dir = vim.uv.fs_lstat(server), vim.uv.fs_stat(vim.fs.dirname(server))
-    return server ~= vim.v.servername
-      and socket ~= nil
-      and socket.type == 'socket'
-      and socket.uid == uid
-      and dir ~= nil
-      and dir.uid == uid
-      and bit.band(dir.mode, 18) == 0 -- 022, writable by group or others
-  end, servers)
-end
-
 ---Loads the plugin again from disk, without restarting Neovim. When that fails
 ---the version that was running goes on.
 ---@param everywhere? boolean in every Neovim of yours that has it, not only here
 function M.reload(everywhere)
   local options, old = config.given, {}
   if everywhere then
-    for _, server in ipairs(peers()) do
-      local ok, channel = pcall(vim.fn.sockconnect, 'pipe', server, { rpc = true })
-      if ok and channel > 0 then
-        vim.rpcnotify(
-          channel,
-          'nvim_exec_lua',
-          "local fog = package.loaded['fog-of-war'] if fog and fog.reload then fog.reload() end",
-          {}
-        )
-        -- It may be busy. Nobody waits for it, but it has to get the message.
-        vim.defer_fn(function()
-          pcall(vim.fn.chanclose, channel)
-        end, 2000)
-      end
-    end
+    require('fog-of-war.peers').reload()
   end
   M.deactivate()
   for name, module in pairs(package.loaded) do
