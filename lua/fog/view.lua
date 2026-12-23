@@ -2,17 +2,17 @@
 ---into having discovered it, and the one that makes the fog drift.
 local M = {}
 
-local align = require('fog-of-war.align')
-local clearing = require('fog-of-war.clearing')
-local config = require('fog-of-war.config')
-local paint = require('fog-of-war.paint')
-local pool = require('fog-of-war.pool')
-local project = require('fog-of-war.project')
+local align = require('fog.align')
+local clearing = require('fog.clearing')
+local config = require('fog.config')
+local paint = require('fog.paint')
+local pool = require('fog.pool')
+local project = require('fog.project')
 
 local api, uv = vim.api, vim.uv
-local ns = api.nvim_create_namespace('fog-of-war')
-local mist = api.nvim_create_namespace('fog-of-war-mist')
-local selected = api.nvim_create_namespace('fog-of-war-selected')
+local ns = api.nvim_create_namespace('fog')
+local mist = api.nvim_create_namespace('fog-mist')
+local selected = api.nvim_create_namespace('fog-selected')
 
 -- Bytes of text sampled as one cell of moving fog.
 local CELL = 3
@@ -275,7 +275,7 @@ function M.animate()
         drift:set_repeat(interval(hurried))
       end
       if not ok then
-        vim.notify('fog-of-war: ' .. moving, vim.log.levels.ERROR)
+        vim.notify('fog: ' .. moving, vim.log.levels.ERROR)
       end
     end)
   )

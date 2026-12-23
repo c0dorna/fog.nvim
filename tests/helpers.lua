@@ -54,7 +54,7 @@ end
 
 ---Fingerprints of some lines.
 function M.print(lines)
-  return require('fog-of-war.pool').fingerprint(lines)
+  return require('fog.pool').fingerprint(lines)
 end
 
 ---A save made in this editor.

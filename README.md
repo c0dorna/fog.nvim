@@ -1,4 +1,4 @@
-# fog-of-war.nvim
+# fog.nvim
 
 Code you have never looked at is covered in fog. Looking at it lifts the fog
 and leaves a trace. Acknowledging it makes it part of the map.
@@ -28,7 +28,7 @@ discover lines, without it a plain tint. With [lazy.nvim](https://github.com/fol
 
 ```lua
 {
-  'paulo-granthon/fog-of-war.nvim',
+  'c0dorna/fog.nvim',
   dependencies = { { 'paulo-granthon/iris.nvim', branch = 'v2-fixes' } }, -- optional
   lazy = false, -- it has to see your saves to know they are yours
   opts = {},
@@ -53,11 +53,11 @@ they land instead of the next time Neovim looks.
 <summary><b>Prompt to paste into Claude Code, or any agent with hooks</b></summary>
 
 ```text
-Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
+Install a hook that tells my Neovim plugin fog.nvim when you write files.
 
 1. Find the plugin's `fog` script. Print its absolute path with:
-   nvim --headless "+lua io.stdout:write(require('fog-of-war').cli())" +qa
-   If that fails, look for fog-of-war.nvim/bin/fog under
+   nvim --headless "+lua io.stdout:write(require('fog').cli())" +qa
+   If that fails, look for fog.nvim/bin/fog under
    ~/.local/share/nvim/lazy. Stop and tell me if it is not there.
 
 2. Add these hooks to my user level configuration. In Claude Code that is
@@ -80,7 +80,7 @@ Install a hook that tells my Neovim plugin fog-of-war.nvim when you write files.
    block a tool call.
 
 4. Verify: run `FOG begin`, check that a file appeared in
-   ~/.local/share/nvim/fog-of-war/writers, run `FOG commit`, check that it
+   ~/.local/share/nvim/fog/writers, run `FOG commit`, check that it
    is gone. Then confirm the configuration file is still valid.
 ```
 
@@ -165,7 +165,7 @@ nobody ever opened are counted per directory and listed once unfolded.
 These are the defaults.
 
 ```lua
-require('fog-of-war').setup({
+require('fog').setup({
   enabled = true,
   delay = 1200,                            -- ms on screen before a line is discovered
   animation = { fps = 12, fade = 1000 },   -- only with iris.nvim, fps = 0 holds it still
@@ -184,7 +184,7 @@ require('fog-of-war').setup({
 
   minimap = { width = 48, border = 'rounded' },
   max_file_size = 1024 * 1024,             -- bytes; larger files count as one place
-  data = vim.fn.stdpath('data') .. '/fog-of-war',
+  data = vim.fn.stdpath('data') .. '/fog',
 })
 ```
 

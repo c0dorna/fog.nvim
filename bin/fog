@@ -11,7 +11,7 @@
 # same.
 set -eu
 
-data=${FOG_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/fog-of-war}
+data=${FOG_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/${NVIM_APPNAME:-nvim}/fog}
 
 usage() {
   echo 'usage: fog begin|commit [dir] | fog reload' >&2
@@ -23,7 +23,7 @@ action=${1:-}
 if [ "$action" = reload ]; then
   plugin=$(cd "$(dirname "$0")/.." && pwd -P)
   exec nvim --headless --clean --noplugin --cmd "set rtp^=$plugin" \
-    -c "lua io.stdout:write(('fog-of-war: told %d Neovim\\n'):format(require('fog-of-war.peers').reload(500)))" \
+    -c "lua io.stdout:write(('fog: told %d Neovim\\n'):format(require('fog.peers').reload(500)))" \
     -c 'qa!'
 fi
 if [ "$action" = write ]; then

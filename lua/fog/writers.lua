@@ -2,7 +2,7 @@
 ---is a file holding the worktree it is busy in.
 local M = {}
 
-local config = require('fog-of-war.config')
+local config = require('fog.config')
 local uv = vim.uv
 
 -- A writer that never said goodbye, because it crashed or was interrupted.

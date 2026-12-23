@@ -2,14 +2,14 @@
 ---doing in the background. Kept up to date for as long as it is on screen.
 local M = {}
 
-local align = require('fog-of-war.align')
-local authors = require('fog-of-war.authors')
-local config = require('fog-of-war.config')
-local git = require('fog-of-war.git')
-local paint = require('fog-of-war.paint')
-local popup = require('fog-of-war.popup')
-local view = require('fog-of-war.view')
-local writers = require('fog-of-war.writers')
+local align = require('fog.align')
+local authors = require('fog.authors')
+local config = require('fog.config')
+local git = require('fog.git')
+local paint = require('fog.paint')
+local popup = require('fog.popup')
+local view = require('fog.view')
+local writers = require('fog.writers')
 
 local api = vim.api
 

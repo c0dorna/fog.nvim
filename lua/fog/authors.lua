@@ -1,9 +1,9 @@
 ---Who wrote a line, and which colour that person is.
 local M = {}
 
-local config = require('fog-of-war.config')
-local color = require('fog-of-war.color')
-local store = require('fog-of-war.store')
+local config = require('fog.config')
+local color = require('fog.color')
+local store = require('fog.store')
 
 ---Content by the user of this editor, or not committed by anybody yet.
 M.LOCAL = 'local'

@@ -47,7 +47,7 @@ end
 ---@param err any
 function M.report(err)
   vim.schedule(function()
-    vim.notify('fog-of-war: ' .. tostring(err), vim.log.levels.ERROR)
+    vim.notify('fog: ' .. tostring(err), vim.log.levels.ERROR)
   end)
 end
 

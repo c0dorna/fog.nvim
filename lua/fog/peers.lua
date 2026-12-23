@@ -2,24 +2,34 @@
 ---Needs nothing set up, so the `fog` script can use it from outside an editor.
 local M = {}
 
--- Runs in the other Neovim. Versions from before `reload` existed get the same
--- done by hand, with the options they were set up with.
+-- Runs in the other Neovim. Versions from before `reload` existed, and those
+-- under the plugin's earlier name, get the same done by hand with the options
+-- they were set up with, and are left with the `:Fog` of this version.
 local RELOAD = [[
-local fog = package.loaded['fog-of-war']
-if not fog then
-  return
-elseif fog.reload then
+local fog = package.loaded['fog']
+if fog and fog.reload then
   return fog.reload()
 end
-local config = package.loaded['fog-of-war.config'] or {}
-local options = config.given or config.options or {}
-pcall(fog.disable)
-for name in pairs(package.loaded) do
-  if name == 'fog-of-war' or vim.startswith(name, 'fog-of-war.') then
-    package.loaded[name] = nil
+local name = fog and 'fog' or package.loaded['fog-of-war'] and 'fog-of-war'
+if not name then
+  return
+end
+local config = package.loaded[name .. '.config'] or {}
+local options = vim.deepcopy(config.given or config.options or {})
+if options.data == vim.fn.stdpath('data') .. '/fog-of-war' then
+  options.data = nil
+end
+local old = package.loaded[name]
+pcall(old.deactivate or old.disable)
+_G.fog_kept, _G.fog_of_war_kept = _G.fog_kept or _G.fog_of_war_kept, nil
+for loaded in pairs(package.loaded) do
+  if loaded == name or vim.startswith(loaded, name .. '.') then
+    package.loaded[loaded] = nil
   end
 end
-require('fog-of-war').setup(options)
+require('fog').setup(options)
+vim.g.loaded_fog = nil
+vim.cmd.runtime('plugin/fog.lua')
 ]]
 
 ---Sockets of the other Neovims of this user. Whoever answers on one can run code

@@ -1,4 +1,4 @@
-local align = require('fog-of-war.align')
+local align = require('fog.align')
 
 local function states(marks, count)
   local out = {}

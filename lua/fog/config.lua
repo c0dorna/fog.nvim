@@ -53,7 +53,7 @@ M.defaults = {
   max_file_size = 1024 * 1024,
 
   -- Must match FOG_DATA for the `fog` command when changed.
-  data = vim.fn.stdpath('data') .. '/fog-of-war',
+  data = vim.fn.stdpath('data') .. '/fog',
 }
 
 M.options = vim.deepcopy(M.defaults)
@@ -62,10 +62,33 @@ M.options = vim.deepcopy(M.defaults)
 ---@type FogConfig|nil
 M.given = nil
 
+---What was kept under the plugin's earlier name moves along. The `fog` script
+---may have made the new directory first, so it is merged: what is there already
+---stays, and what is left of the old directory with it.
+---@param from string
+---@param to string
+local function move(from, to)
+  if not vim.uv.fs_stat(to) and vim.uv.fs_rename(from, to) then
+    return
+  end
+  for name, type in vim.fs.dir(from) do
+    local there = vim.uv.fs_stat(to .. '/' .. name)
+    if not there then
+      vim.uv.fs_rename(from .. '/' .. name, to .. '/' .. name)
+    elseif type == 'directory' and there.type == 'directory' then
+      move(from .. '/' .. name, to .. '/' .. name)
+    end
+  end
+  vim.uv.fs_rmdir(from)
+end
+
 ---@param options FogConfig|nil
 function M.setup(options)
   M.given = options
   M.options = vim.tbl_deep_extend('force', vim.deepcopy(M.defaults), options or {})
+  if not (options or {}).data then
+    move(vim.fs.dirname(M.defaults.data) .. '/fog-of-war', M.options.data)
+  end
 end
 
 return M

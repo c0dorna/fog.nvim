@@ -1,9 +1,9 @@
 ---Text with highlights, in a float for a glance or in a window for reading.
 local M = {}
 
-local config = require('fog-of-war.config')
+local config = require('fog.config')
 
-local ns = vim.api.nvim_create_namespace('fog-of-war-popup')
+local ns = vim.api.nvim_create_namespace('fog-popup')
 
 ---@alias FogText { [1]: string, [2]: string|nil }[][] chunks of text and highlight, per line
 
@@ -41,7 +41,7 @@ function M.show(title, lines)
   local buf, win = vim.lsp.util.open_floating_preview(plain(lines), '', {
     border = config.options.minimap.border,
     title = ' ' .. title .. ' ',
-    focus_id = 'fog-of-war-' .. title,
+    focus_id = 'fog-' .. title,
   })
   highlight(buf, lines)
   return win
@@ -79,7 +79,7 @@ function M.page(name, lines)
   highlight(buf, lines)
   local win
   for _, candidate in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    win = vim.w[candidate].fog_of_war_page and candidate or win
+    win = vim.w[candidate].fog_page and candidate or win
   end
   if win then
     vim.api.nvim_win_set_buf(win, buf)
@@ -90,12 +90,12 @@ function M.page(name, lines)
       win = -1,
       height = math.min(#lines, math.floor(vim.o.lines / 2)),
     })
-    vim.w[win].fog_of_war_page = true
+    vim.w[win].fog_page = true
   end
   vim.wo[win].number, vim.wo[win].relativenumber, vim.wo[win].signcolumn = false, false, 'no'
   vim.wo[win].wrap, vim.wo[win].linebreak = true, true
   vim.bo[buf].bufhidden, vim.bo[buf].modifiable = 'wipe', false
-  pcall(vim.api.nvim_buf_set_name, buf, 'fog-of-war://' .. name)
+  pcall(vim.api.nvim_buf_set_name, buf, 'fog://' .. name)
   vim.keymap.set('n', 'q', '<cmd>close<cr>', { buffer = buf, nowait = true })
   return buf
 end

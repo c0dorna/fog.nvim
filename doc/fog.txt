@@ -1,17 +1,17 @@
-*fog-of-war.txt*  Fog over the code you have not looked at yet
+*fog.txt*  Fog over the code you have not looked at yet
 
 ==============================================================================
-CONTENTS                                                  *fog-of-war-contents*
+CONTENTS                                                  *fog-contents*
 
-  1. Introduction ............................ |fog-of-war|
+  1. Introduction ............................ |fog|
   2. Commands ................................ |:Fog|
-  3. Minimap ................................. |fog-of-war-minimap|
-  4. Configuration ........................... |fog-of-war-config|
-  5. Writers outside Neovim .................. |fog-of-war-writers|
-  6. Lua API ................................. |fog-of-war-api|
+  3. Minimap ................................. |fog-minimap|
+  4. Configuration ........................... |fog-config|
+  5. Writers outside Neovim .................. |fog-writers|
+  6. Lua API ................................. |fog-api|
 
 ==============================================================================
-1. INTRODUCTION                                                    *fog-of-war*
+1. INTRODUCTION                                                    *fog*
 
 A line is in one of three states:
 
@@ -30,7 +30,7 @@ and commits. Binary, empty and very large files count as a single place.
 ==============================================================================
 2. COMMANDS                                                              *:Fog*
 
-:Fog                      Toggle the |fog-of-war-minimap|.
+:Fog                      Toggle the |fog-minimap|.
 
 :Fog next                 Go to the next or previous place to explore, across
 :Fog prev                 files. Undiscovered places first, then files nobody
@@ -75,7 +75,7 @@ and commits. Binary, empty and very large files count as a single place.
 :Fog timeline                                                   *:Fog-timeline*
                           Browse the history of the map. Everything between
                           two acknowledgements is a batch, each time new code
-                          appears is a step of it. See |fog-of-war-minimap|.
+                          appears is a step of it. See |fog-minimap|.
                           Fog is at its brightest for the latest batch with
                           something left, and fades the older the batch is.
 
@@ -116,7 +116,7 @@ and commits. Binary, empty and very large files count as a single place.
                           `q` closes.                                *:Fog-help*
 
 ==============================================================================
-3. MINIMAP                                                 *fog-of-war-minimap*
+3. MINIMAP                                                 *fog-minimap*
 
   <CR>         Go to the place under the cursor
   o  <Tab>     Fold or unfold
@@ -132,9 +132,9 @@ and commits. Binary, empty and very large files count as a single place.
   q  <Esc>     Close
 
 ==============================================================================
-4. CONFIGURATION                                            *fog-of-war-config*
+4. CONFIGURATION                                            *fog-config*
 
-Passed to `require('fog-of-war').setup()`.
+Passed to `require('fog').setup()`.
 
   enabled               Start active. Default true.
   delay                 Milliseconds on screen before a line is discovered.
@@ -164,7 +164,7 @@ Passed to `require('fog-of-war').setup()`.
                         $FOG_DATA when this is changed.
 
 ==============================================================================
-5. WRITERS OUTSIDE NEOVIM                                  *fog-of-war-writers*
+5. WRITERS OUTSIDE NEOVIM                                  *fog-writers*
 
 `bin/fog` announces that something else is about to write: >
 
@@ -175,7 +175,7 @@ While a writer is active Neovim follows the files closely and the minimap says
 so. Content written without an announcement is found too, only later.
 
 ==============================================================================
-6. LUA API                                                     *fog-of-war-api*
+6. LUA API                                                     *fog-api*
 
   setup(options)
   enable()  disable()  toggle()

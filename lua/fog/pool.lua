@@ -1,9 +1,9 @@
 ---Hands jobs to worker threads and awaits what comes back.
 local M = {}
 
-local git = require('fog-of-war.git')
-local store = require('fog-of-war.store')
-local worker = require('fog-of-war.worker')
+local git = require('fog.git')
+local store = require('fog.store')
+local worker = require('fog.worker')
 
 local uv = vim.uv
 local SOURCE = debug.getinfo(1, 'S').source:sub(2):gsub('pool%.lua$', 'worker.lua')
@@ -100,7 +100,7 @@ local seeds
 ---in a list of common lines.
 ---@return integer, integer
 function M.seeds()
-  local path = require('fog-of-war.config').options.data .. '/key'
+  local path = require('fog.config').options.data .. '/key'
   if not seeds or seeds.path ~= path then
     local raw = store.read(path)
     if not raw then

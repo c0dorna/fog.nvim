@@ -1,7 +1,7 @@
-local authors = require('fog-of-war.authors')
-local config = require('fog-of-war.config')
-local git = require('fog-of-war.git')
-local paint = require('fog-of-war.paint')
+local authors = require('fog.authors')
+local config = require('fog.config')
+local git = require('fog.git')
+local paint = require('fog.paint')
 
 describe('paint', function()
   before_each(function()

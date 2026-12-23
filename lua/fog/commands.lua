@@ -2,7 +2,7 @@
 local M = {}
 
 local function fog()
-  return require('fog-of-war')
+  return require('fog')
 end
 
 ---@class FogCommand
@@ -112,7 +112,7 @@ M.list = {
       for i = 2, #args do
         local from, to = args[i]:match('^(%d+)%-?(%d*)$')
         if args[1] ~= 'batch' or not from then
-          return vim.notify('fog-of-war: not a batch: ' .. args[i] .. ', see :Fog help ack', vim.log.levels.ERROR)
+          return vim.notify('fog: not a batch: ' .. args[i] .. ', see :Fog help ack', vim.log.levels.ERROR)
         end
         batches = batches or {}
         for _, index in ipairs(fog().batches()) do
@@ -120,7 +120,7 @@ M.list = {
         end
       end
       if batches and not next(batches) then
-        return vim.notify('fog-of-war: nothing is left of that batch')
+        return vim.notify('fog: nothing is left of that batch')
       end
       fog().ack(args[1], {
         unseen = opts.bang,
@@ -326,7 +326,7 @@ M.list = {
     name = 'help',
     usage = ':Fog help [command]',
     brief = 'Show this overview, or explain one command',
-    detail = { 'The full manual is in :help fog-of-war.' },
+    detail = { 'The full manual is in :help fog.' },
     run = function(args)
       M.help(args[1])
     end,
@@ -360,7 +360,7 @@ function M.help(name)
     end
     vim.list_extend(lines, { { { '' } }, { { ':Fog help <command> tells more about one of them.', 'Comment' } } })
   end
-  require('fog-of-war.popup').page('help' .. (command and '/' .. name or ''), lines)
+  require('fog.popup').page('help' .. (command and '/' .. name or ''), lines)
 end
 
 ---@param opts table what nvim_create_user_command passes on
@@ -369,7 +369,7 @@ function M.run(opts)
   local command = M.by_name[opts.fargs[1] or 'map']
   local allowed = command and command.complete
   if not command or (allowed and args[1] and not vim.tbl_contains(allowed, args[1])) then
-    return vim.notify(('fog-of-war: unknown command: %s, see :Fog help'):format(opts.args), vim.log.levels.ERROR)
+    return vim.notify(('fog: unknown command: %s, see :Fog help'):format(opts.args), vim.log.levels.ERROR)
   end
   command.run(args, opts)
 end

@@ -7,8 +7,8 @@
 ---appeared in it. Taking an acknowledgement back opens its batch again.
 local M = {}
 
-local git = require('fog-of-war.git')
-local store = require('fog-of-war.store')
+local git = require('fog.git')
+local store = require('fog.store')
 
 ---@class FogEvent
 ---@field k 'visit'|'found'|'cover'|'seen'|'hide'|'ack'|'undo'|'rollback'|'edit'|'blame'|'base'

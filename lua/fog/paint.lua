@@ -3,10 +3,10 @@
 ---With iris.nvim around, also the colour of any single cell of moving fog.
 local M = {}
 
-local align = require('fog-of-war.align')
-local authors = require('fog-of-war.authors')
-local color = require('fog-of-war.color')
-local config = require('fog-of-war.config')
+local align = require('fog.align')
+local authors = require('fog.authors')
+local color = require('fog.color')
+local config = require('fog.config')
 
 -- How much of the contributor is in the background of an undiscovered line.
 local TINT = 0.22
@@ -134,11 +134,11 @@ function M.effects(key, age)
       if config.options.effects then
         ok, result = pcall(config.options.effects, color.format(shade(key, age)), strength)
       else
-        ok, result = pcall(require('fog-of-war.mist').effects, authors.color(key), strength)
+        ok, result = pcall(require('fog.mist').effects, authors.color(key), strength)
       end
       effects[name] = ok and result
       if not ok then
-        vim.notify('fog-of-war: effects failed, using the plain tint: ' .. result, vim.log.levels.ERROR)
+        vim.notify('fog: effects failed, using the plain tint: ' .. result, vim.log.levels.ERROR)
       end
     end
   end

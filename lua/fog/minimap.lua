@@ -2,14 +2,14 @@
 ---how that looked at any step of the timeline, and list those steps.
 local M = {}
 
-local align = require('fog-of-war.align')
-local authors = require('fog-of-war.authors')
-local config = require('fog-of-war.config')
-local paint = require('fog-of-war.paint')
-local writers = require('fog-of-war.writers')
+local align = require('fog.align')
+local authors = require('fog.authors')
+local config = require('fog.config')
+local paint = require('fog.paint')
+local writers = require('fog.writers')
 
 local api = vim.api
-local ns = api.nvim_create_namespace('fog-of-war-minimap')
+local ns = api.nvim_create_namespace('fog-minimap')
 
 -- Past this many places, files start folded.
 local CROWDED = 200
@@ -540,7 +540,7 @@ end
 local function acknowledge(unseen)
   local node = current()
   if node and node.batch and open.mode == 'timeline' then
-    return require('fog-of-war').ack('batch', { unseen = unseen, batches = { [node.batch] = true } })
+    return require('fog').ack('batch', { unseen = unseen, batches = { [node.batch] = true } })
   elseif not node or open.mode ~= 'now' then
     return
   end
@@ -552,7 +552,7 @@ local function acknowledge(unseen)
     left = result.lines + result.files == 0 and result.left_lines + result.left_files or 0
   end
   if left > 0 then
-    vim.notify('fog-of-war: nobody has seen what is here yet, A acknowledges it anyway')
+    vim.notify('fog: nobody has seen what is here yet, A acknowledges it anyway')
   end
 end
 
@@ -572,7 +572,7 @@ end
 function M.open(project, mode)
   M.close()
   local buf, from, ui = api.nvim_create_buf(false, true), api.nvim_get_current_win(), config.options.minimap
-  vim.bo[buf].bufhidden, vim.bo[buf].filetype, vim.bo[buf].modifiable = 'wipe', 'fog-of-war', false
+  vim.bo[buf].bufhidden, vim.bo[buf].filetype, vim.bo[buf].modifiable = 'wipe', 'fog', false
   local width = math.min(ui.width, vim.o.columns - 4)
   local win = api.nvim_open_win(buf, true, {
     relative = 'editor',
@@ -600,7 +600,7 @@ function M.open(project, mode)
       acknowledge(true)
     end,
     u = function()
-      require('fog-of-war').undo()
+      require('fog').undo()
     end,
     U = undiscover,
     r = function()

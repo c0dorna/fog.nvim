@@ -1,17 +1,17 @@
 local M = {}
 
-local align = require('fog-of-war.align')
-local config = require('fog-of-war.config')
-local git = require('fog-of-war.git')
-local minimap = require('fog-of-war.minimap')
-local paint = require('fog-of-war.paint')
-local project = require('fog-of-war.project')
-local status = require('fog-of-war.status')
-local view = require('fog-of-war.view')
-local writers = require('fog-of-war.writers')
+local align = require('fog.align')
+local config = require('fog.config')
+local git = require('fog.git')
+local minimap = require('fog.minimap')
+local paint = require('fog.paint')
+local project = require('fog.project')
+local status = require('fog.status')
+local view = require('fog.view')
+local writers = require('fog.writers')
 
 local api = vim.api
-local GROUP = 'fog-of-war'
+local GROUP = 'fog'
 
 local active = false
 local sync_timer = assert(vim.uv.new_timer())
@@ -23,7 +23,7 @@ local SCAN_SHARE = 0.1
 
 ---@param message string
 local function say(message)
-  vim.notify('fog-of-war: ' .. message)
+  vim.notify('fog: ' .. message)
 end
 
 ---The project of the current buffer, or of the working directory.
@@ -345,8 +345,8 @@ function M.setup(options)
   config.setup(options)
   project.all = {}
   paint.reset()
-  local kept = _G.fog_of_war_kept
-  _G.fog_of_war_kept = nil
+  local kept = _G.fog_kept
+  _G.fog_kept = nil
   if not kept and config.options.enabled or kept and kept.active then
     M.enable()
   end
@@ -377,7 +377,7 @@ function M.deactivate()
     kept.buffers[buf] = { text = attached.text, step = attached.step, shown = attached.shown }
   end
   M.disable()
-  _G.fog_of_war_kept = kept
+  _G.fog_kept = kept
 end
 
 ---Loads the plugin again from disk, without restarting Neovim. When that fails
@@ -386,30 +386,30 @@ end
 function M.reload(everywhere)
   local options, old = config.given, {}
   if everywhere then
-    require('fog-of-war.peers').reload()
+    require('fog.peers').reload()
   end
   M.deactivate()
   for name, module in pairs(package.loaded) do
-    if name == 'fog-of-war' or vim.startswith(name, 'fog-of-war.') then
+    if name == 'fog' or vim.startswith(name, 'fog.') then
       old[name], package.loaded[name] = module, nil
     end
   end
-  local kept = _G.fog_of_war_kept
+  local kept = _G.fog_kept
   local ok, err = pcall(function()
-    require('fog-of-war').setup(options)
+    require('fog').setup(options)
   end)
   if not ok then
     for name in pairs(package.loaded) do
-      if name == 'fog-of-war' or vim.startswith(name, 'fog-of-war.') then
+      if name == 'fog' or vim.startswith(name, 'fog.') then
         package.loaded[name] = nil
       end
     end
     for name, module in pairs(old) do
       package.loaded[name] = module
     end
-    _G.fog_of_war_kept = kept
+    _G.fog_kept = kept
     M.setup(options)
-    return vim.notify('fog-of-war: not reloaded, the old version goes on: ' .. err, vim.log.levels.ERROR)
+    return vim.notify('fog: not reloaded, the old version goes on: ' .. err, vim.log.levels.ERROR)
   end
   say('reloaded')
 end

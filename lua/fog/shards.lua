@@ -2,8 +2,8 @@
 ---the files a change falls into are read and written.
 local M = {}
 
-local git = require('fog-of-war.git')
-local store = require('fog-of-war.store')
+local git = require('fog.git')
+local store = require('fog.store')
 
 ---@class FogShards
 ---@field dir string

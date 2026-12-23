@@ -7,15 +7,15 @@
 ---save made in this editor explains it. Git adds authors when there is any.
 local M = {}
 
-local align = require('fog-of-war.align')
-local authors = require('fog-of-war.authors')
-local config = require('fog-of-war.config')
-local git = require('fog-of-war.git')
-local pool = require('fog-of-war.pool')
-local shards = require('fog-of-war.shards')
-local store = require('fog-of-war.store')
-local timeline = require('fog-of-war.timeline')
-local worker = require('fog-of-war.worker')
+local align = require('fog.align')
+local authors = require('fog.authors')
+local config = require('fog.config')
+local git = require('fog.git')
+local pool = require('fog.pool')
+local shards = require('fog.shards')
+local store = require('fog.store')
+local timeline = require('fog.timeline')
+local worker = require('fog.worker')
 
 local uv = vim.uv
 

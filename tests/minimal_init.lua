@@ -24,5 +24,5 @@ vim.o.termguicolors = true
 vim.o.hidden = true
 
 vim.cmd('runtime plugin/plenary.vim')
-vim.cmd('runtime plugin/fog-of-war.lua')
+vim.cmd('runtime plugin/fog.lua')
 require('plenary.busted')

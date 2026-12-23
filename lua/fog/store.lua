@@ -59,7 +59,7 @@ local STALE = 30
 ---@param path string
 ---@return fun() release
 function M.lock(path)
-  local await = require('fog-of-war.git').await
+  local await = require('fog.git').await
   for _ = 1, 800 do
     local fd = uv.fs_open(path, 'wx', 420)
     if fd then

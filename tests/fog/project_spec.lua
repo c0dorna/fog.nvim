@@ -1,6 +1,6 @@
-local config = require('fog-of-war.config')
+local config = require('fog.config')
 local h = dofile('tests/helpers.lua')
-local project = require('fog-of-war.project')
+local project = require('fog.project')
 
 describe('project', function()
   local root, p
@@ -13,7 +13,7 @@ describe('project', function()
 
   local function cover(rev)
     local done
-    require('fog-of-war.git').spawn(function()
+    require('fog.git').spawn(function()
       p:cover(rev)
     end, function(ok, err)
       assert(ok, err)
@@ -30,6 +30,33 @@ describe('project', function()
     root = h.repo({ ['a.txt'] = { '1', '2', '3', '4', '5' }, ['lib/b.txt'] = { 'b' }, ['.gitignore'] = { 'out' } })
     p = reopen()
     h.sync(p)
+  end)
+
+  it('moves what was kept under the earlier name, once', function()
+    local defaults, base = config.defaults.data, vim.fn.tempname()
+    config.defaults.data = base .. '/fog'
+    vim.fn.mkdir(base .. '/fog-of-war/worktrees/a', 'p')
+    vim.fn.mkdir(base .. '/fog-of-war/writers', 'p')
+    h.write(base .. '/fog-of-war/writers/old', { 'stale' })
+    h.write(base .. '/fog-of-war/authors.json', { '{}' })
+    -- The script got there first.
+    vim.fn.mkdir(base .. '/fog/writers', 'p')
+    h.write(base .. '/fog/writers/old', { 'current' })
+    local ok, err = pcall(function()
+      config.setup({})
+      assert.equal(1, vim.fn.isdirectory(base .. '/fog/worktrees/a'))
+      assert.equal(1, vim.fn.filereadable(base .. '/fog/authors.json'))
+      assert.same({ 'current' }, vim.fn.readfile(base .. '/fog/writers/old'))
+      assert.same({ 'stale' }, vim.fn.readfile(base .. '/fog-of-war/writers/old'))
+      assert.equal(0, vim.fn.isdirectory(base .. '/fog-of-war/worktrees'))
+      vim.fn.delete(base .. '/fog-of-war', 'rf')
+      vim.fn.mkdir(base .. '/fog/fresh', 'p')
+      config.setup({})
+      assert.equal(1, vim.fn.isdirectory(base .. '/fog/fresh'))
+    end)
+    config.defaults.data = defaults
+    config.setup({ data = vim.fn.tempname() })
+    assert(ok, err)
   end)
 
   it('takes everything there on first contact as undiscovered, except what was saved here', function()

@@ -1,8 +1,8 @@
 local h = dofile('tests/helpers.lua')
-local fog = require('fog-of-war')
-local paint = require('fog-of-war.paint')
-local project = require('fog-of-war.project')
-local view = require('fog-of-war.view')
+local fog = require('fog')
+local paint = require('fog.paint')
+local project = require('fog.project')
+local view = require('fog.view')
 
 local api = vim.api
 
@@ -111,7 +111,7 @@ describe('editor', function()
   ---Highlights of the moving fog, per row.
   local function mist()
     local out = {}
-    local space = api.nvim_create_namespace('fog-of-war-mist')
+    local space = api.nvim_create_namespace('fog-mist')
     for _, mark in ipairs(api.nvim_buf_get_extmarks(0, space, 0, -1, { details = true })) do
       out[mark[2] + 1] = (out[mark[2] + 1] or '') .. mark[4].hl_group
     end
@@ -121,7 +121,7 @@ describe('editor', function()
   it('drifts with iris, and tears open once a line is discovered', function()
     start({ animation = { fps = 60, fade = 300 } })
     h.write(root .. '/a.txt', { ('ai '):rep(40), '1', '2', '3', '' })
-    require('fog-of-war.config').options.effects = nil
+    require('fog.config').options.effects = nil
     paint.reset()
     vim.cmd.edit('a.txt')
     h.wait(function()
@@ -269,13 +269,13 @@ describe('editor', function()
     vim.cmd('silent write')
     vim.cmd.split('deep/er/b.txt')
     api.nvim_buf_set_lines(0, 0, 0, false, { 'mine' })
-    local before, options = package.loaded['fog-of-war'], require('fog-of-war.config').given
+    local before, options = package.loaded['fog'], require('fog.config').given
     vim.cmd('Fog reload')
     local modules = { fog, project, view, paint }
-    fog, project = require('fog-of-war'), require('fog-of-war.project')
-    view, paint = require('fog-of-war.view'), require('fog-of-war.paint')
+    fog, project = require('fog'), require('fog.project')
+    view, paint = require('fog.view'), require('fog.paint')
     assert.are_not.equal(before, fog)
-    assert.equal(options, require('fog-of-war.config').given)
+    assert.equal(options, require('fog.config').given)
     p = project.get(root)
     settle()
     assert.is_truthy(p.tx)
@@ -287,7 +287,7 @@ describe('editor', function()
     vim.cmd('only!')
 
     -- A version that does not load must not leave the editor without any.
-    package.preload['fog-of-war.align'] = function()
+    package.preload['fog.align'] = function()
       error('broken on purpose')
     end
     local notify, said = vim.notify, nil
@@ -295,9 +295,9 @@ describe('editor', function()
       said = message
     end
     vim.cmd('Fog reload')
-    vim.notify, package.preload['fog-of-war.align'] = notify, nil
+    vim.notify, package.preload['fog.align'] = notify, nil
     assert.truthy(said:find('broken on purpose', 1, true))
-    assert.equal(fog, require('fog-of-war'))
+    assert.equal(fog, require('fog'))
     assert.is_truthy(fog.current())
     assert.equal(4, #modules)
   end)
@@ -324,13 +324,13 @@ describe('editor', function()
     vim.fn.serverlist, vim.fn.sockconnect = serverlist, sockconnect
     vim.fn.serverstop(ours)
     vim.fn.serverstop(planted)
-    fog, project = require('fog-of-war'), require('fog-of-war.project')
-    view, paint = require('fog-of-war.view'), require('fog-of-war.paint')
+    fog, project = require('fog'), require('fog.project')
+    view, paint = require('fog.view'), require('fog.paint')
     assert(ok, err)
     assert.same({ ours }, asked)
   end)
 
-  it('reloads every Neovim from a shell, versions without reload included', function()
+  it('reloads every Neovim from a shell, older versions and the earlier name included', function()
     -- Its own runtime directory, so no other Neovim is found or told.
     local run, data = vim.fn.tempname(), vim.fn.tempname()
     vim.fn.mkdir(run, 'p', 448)
@@ -347,7 +347,8 @@ describe('editor', function()
       return socket ~= nil
     end)
     local channel = vim.fn.sockconnect('pipe', socket, { rpc = true })
-    -- What a version from before the reload command leaves loaded.
+    -- What a version under the earlier name, from before the reload command,
+    -- leaves loaded.
     vim.rpcrequest(
       channel,
       'nvim_exec_lua',
@@ -358,12 +359,18 @@ describe('editor', function()
     local out = vim.fn.system({ 'env', 'XDG_RUNTIME_DIR=' .. run, plugin .. '/bin/fog', 'reload' })
     local reloaded
     h.wait(function()
-      reloaded = vim.rpcrequest(channel, 'nvim_exec_lua', "return package.loaded['fog-of-war'].reload ~= nil", {})
+      reloaded = vim.rpcrequest(
+        channel,
+        'nvim_exec_lua',
+        "return package.loaded['fog-of-war'] == nil and package.loaded['fog'].reload ~= nil "
+          .. 'and vim.api.nvim_get_commands({}).Fog ~= nil',
+        {}
+      )
       return reloaded
     end)
     vim.fn.chanclose(channel)
     vim.fn.jobstop(old)
-    assert.equal('fog-of-war: told 1 Neovim\n', out)
+    assert.equal('fog: told 1 Neovim\n', out)
     assert.is_true(reloaded)
   end)
 
@@ -384,10 +391,10 @@ describe('editor', function()
     vim.o.autoread = true
     vim.cmd.edit('a.txt')
     settle()
-    local env = { FOG_DATA = require('fog-of-war.config').options.data }
+    local env = { FOG_DATA = require('fog.config').options.data }
     assert.equal(0, vim.system({ fog.cli(), 'begin', root }, { env = env }):wait().code)
     h.wait(function()
-      return require('fog-of-war.writers').active(root)
+      return require('fog.writers').active(root)
     end)
     h.write(root .. '/a.txt', { '1', '2', '3', 'ai' })
     assert.equal(0, vim.system({ fog.cli(), 'write', 'off', root }, { env = env }):wait().code)
@@ -395,7 +402,7 @@ describe('editor', function()
       return vim.deep_equal({ 4 }, (painted()))
     end, 'the write was not noticed')
     assert.equal('ai', api.nvim_buf_get_lines(0, 3, 4, false)[1])
-    assert.is_false(require('fog-of-war.writers').active(root))
+    assert.is_false(require('fog.writers').active(root))
   end)
 
   it('lists every place in the minimap, jumps and acknowledges there', function()
@@ -513,8 +520,8 @@ describe('editor', function()
     end
     local ok, err = pcall(function()
       h.write(root .. '/a.txt', { 'x', '1', '2', 'y', '3' })
-      assert.equal('fog-of-war: 1 file changed, 2 new ranges. 2 ranges in 1 file undiscovered in total', survey())
-      assert.equal('fog-of-war: no changes found. 2 ranges in 1 file undiscovered in total', survey())
+      assert.equal('fog: 1 file changed, 2 new ranges. 2 ranges in 1 file undiscovered in total', survey())
+      assert.equal('fog: no changes found. 2 ranges in 1 file undiscovered in total', survey())
     end)
     vim.notify = notify
     assert(ok, err)
@@ -649,7 +656,7 @@ describe('editor', function()
     local function pointed()
       return vim.tbl_map(function(mark)
         return mark[2] + 1
-      end, api.nvim_buf_get_extmarks(0, api.nvim_create_namespace('fog-of-war-selected'), 0, -1, {}))
+      end, api.nvim_buf_get_extmarks(0, api.nvim_create_namespace('fog-selected'), 0, -1, {}))
     end
     api.nvim_win_set_cursor(0, { 1, 0 })
     vim.cmd('Fog status')
@@ -757,7 +764,7 @@ describe('editor', function()
           settle()
         end)
       )
-      assert.equal(api.nvim_buf_line_count(0), require('fog-of-war.align').count(view.text(0)), name)
+      assert.equal(api.nvim_buf_line_count(0), require('fog.align').count(view.text(0)), name)
     end
   end)
 
@@ -798,8 +805,8 @@ describe('editor', function()
   end)
 
   it('has help for every command, in a window of its own and in the manual', function()
-    local commands = require('fog-of-war.commands')
-    local manual = table.concat(vim.fn.readfile('/' .. fog.cli():gsub('bin/fog$', 'doc/fog-of-war.txt'):sub(2)), '\n')
+    local commands = require('fog.commands')
+    local manual = table.concat(vim.fn.readfile('/' .. fog.cli():gsub('bin/fog$', 'doc/fog.txt'):sub(2)), '\n')
     local function page()
       return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
     end
