@@ -74,7 +74,18 @@ local function clean_env(extra)
   -- A missing object must not start whatever transport a remote names.
   env.GIT_NO_LAZY_FETCH = '1'
   env.LC_ALL = 'C'
-  return vim.tbl_extend('force', env, extra or {})
+  env = vim.tbl_extend('force', env, extra or {})
+  -- Neovim 0.10 hands a cleared environment to the process as it is, and the
+  -- process takes `KEY=value` strings: as a table every variable here is lost,
+  -- the ones that disarm the configuration included.
+  if vim.fn.has('nvim-0.11') == 0 then
+    local listed = {}
+    for key, value in pairs(env) do
+      listed[#listed + 1] = key .. '=' .. value
+    end
+    return listed
+  end
+  return env
 end
 
 ---Awaits a git call. Returns stdout, or nil and stderr on failure.
