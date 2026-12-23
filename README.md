@@ -24,14 +24,14 @@ git.
 ## Install
 
 Neovim 0.10+. Git is optional and adds authors and commits.
-[iris.nvim](https://github.com/paulo-granthon/iris.nvim) is optional too: with
+[iris.nvim](https://github.com/c0dorna/iris.nvim) is optional too: with
 it the fog is mist that drifts, and burns away from the cursor outwards when you
 discover lines, without it a plain tint. With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
   'c0dorna/fog.nvim',
-  dependencies = { { 'paulo-granthon/iris.nvim', branch = 'v2-fixes' } }, -- optional
+  dependencies = { 'c0dorna/iris.nvim' }, -- optional
   lazy = false, -- it has to see your saves to know they are yours
   opts = {},
   keys = {
