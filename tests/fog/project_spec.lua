@@ -625,6 +625,31 @@ describe('project', function()
     assert.equal('1', h.states(p, 'b.new', 1))
   end)
 
+  it('does not run git when no environment reaches the process', function()
+    local git, system = package.loaded['fog.git'], vim.system
+    package.loaded['fog.git'] = nil
+    local fresh, ran = require('fog.git'), {}
+    -- As a Neovim that loses the environment in every form.
+    vim.system = function(command, _, done)
+      ran[#ran + 1] = command[1]
+      done({ code = 0, stdout = '', stderr = '' })
+    end
+    local out, err, finished
+    fresh.spawn(function()
+      out, err = fresh.try(root, { 'status' })
+    end, function(ok, failure)
+      finished = { ok, failure }
+    end)
+    local waited = pcall(h.wait, function()
+      return finished ~= nil
+    end)
+    vim.system, package.loaded['fog.git'] = system, git
+    assert(waited and finished[1], finished and finished[2])
+    assert.is_nil(out)
+    assert.truthy(err:find('clean environment', 1, true))
+    assert.same({ '/bin/sh', '/bin/sh' }, ran)
+  end)
+
   ---Runs `fn` with a command that leaves a file behind, and expects no file.
   local function assert_never_runs(fn)
     local proof = vim.fn.tempname()

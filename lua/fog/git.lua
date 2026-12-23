@@ -74,18 +74,46 @@ local function clean_env(extra)
   -- A missing object must not start whatever transport a remote names.
   env.GIT_NO_LAZY_FETCH = '1'
   env.LC_ALL = 'C'
-  env = vim.tbl_extend('force', env, extra or {})
-  -- Neovim 0.10 hands a cleared environment to the process as it is, and the
-  -- process takes `KEY=value` strings: as a table every variable here is lost,
-  -- the ones that disarm the configuration included.
-  if vim.fn.has('nvim-0.11') == 0 then
-    local listed = {}
-    for key, value in pairs(env) do
-      listed[#listed + 1] = key .. '=' .. value
+  return vim.tbl_extend('force', env, extra or {})
+end
+
+---How `vim.system` wants a cleared environment, false when no form reaches
+---the process. Some releases hand it to the process as given, which takes
+---`KEY=value` strings, so a table loses every variable, the ones that disarm
+---the configuration included. Found out by trying, once, rather than trusting
+---a release number.
+---@type 'table'|'list'|false|nil
+local shape
+
+---@param form 'table'|'list'
+---@return boolean
+local function arrives(form)
+  local result = M.await(function(resume)
+    local ok = pcall(vim.system, { '/bin/sh', '-c', 'printf %s "$FOG_PROBE"' }, {
+      clear_env = true,
+      env = form == 'table' and { FOG_PROBE = 'on' } or { 'FOG_PROBE=on' },
+    }, resume)
+    if not ok then
+      resume({ code = -1 })
     end
-    return listed
+  end)
+  return result.code == 0 and result.stdout == 'on'
+end
+
+---@param env table<string, string>
+---@return table|nil env in the form `vim.system` takes, nil when none works
+local function shaped(env)
+  if shape == nil then
+    shape = arrives('table') and 'table' or arrives('list') and 'list' or false
   end
-  return env
+  if shape ~= 'list' then
+    return shape and env or nil
+  end
+  local listed = {}
+  for key, value in pairs(env) do
+    listed[#listed + 1] = key .. '=' .. value
+  end
+  return listed
 end
 
 ---Awaits a git call. Returns stdout, or nil and stderr on failure.
@@ -96,12 +124,17 @@ end
 ---@return string|nil stderr
 function M.try(root, args, opts)
   opts = opts or {}
+  local env = shaped(clean_env(opts.env))
+  if not env then
+    -- Without its environment git would follow the repository's configuration.
+    return nil, 'this Neovim cannot start git with a clean environment'
+  end
   local result = M.await(function(resume)
     local command = vim.list_extend(vim.list_slice(PREFIX), args)
     local ok, err = pcall(vim.system, command, {
       cwd = root,
       clear_env = true,
-      env = clean_env(opts.env),
+      env = env,
       stdin = opts.stdin,
     }, resume)
     if not ok then
