@@ -46,7 +46,6 @@ local BREATH = 8e6
 ---@field rules table<string, FogMark> what files without a record count as, by path or by directory/
 ---@field opened table<string, boolean> files with a record that would be undiscovered without it
 ---@field foggy table<string, table[]> hunks left in files with a record, `{ first, last, state, author|0, found|0 }`
----@field dated? boolean whether those hunks have all of these fields
 ---@field baked? boolean
 ---@field files? integer how many there were in the last listing
 ---@field acks FogAck[] the ones that can be taken back, latest last
@@ -234,17 +233,20 @@ function Project:reload()
     end
     self.stamp, self.counted = stamp, nil
     self.state = vim.tbl_extend('keep', raw or {}, { rules = {}, opened = {}, foggy = {}, acks = {} })
+    -- An editor still running an older version writes hunks without when they
+    -- were found, at any time, so this is checked on every read.
+    for rel, hunks in pairs(self.state.foggy) do
+      if vim.iter(hunks):any(function(h)
+        return h[5] == nil
+      end) then
+        local record = self:record(rel)
+        self.state.foggy[rel] = record and summary(record)
+      end
+    end
   end
   self.records:refresh()
   if self.index:refresh() then
     self.counted = nil
-  end
-  if not self.state.dated then
-    for rel in pairs(self.state.foggy) do
-      local record = self:record(rel)
-      self.state.foggy[rel] = record and summary(record)
-    end
-    self.state.dated = true
   end
 end
 
@@ -1326,7 +1328,7 @@ function Project:shades()
     local times = {}
     for _, hunks in pairs(self.state.foggy) do
       for _, h in ipairs(hunks) do
-        times[h[5]] = h[5] ~= 0 or nil
+        times[h[5] or 0] = (h[5] or 0) ~= 0 or nil
       end
     end
     for _, rule in pairs(self.state.rules) do
@@ -1912,7 +1914,13 @@ function Project:fog()
     out[#out + 1] = {
       path = rel,
       hunks = vim.tbl_map(function(h)
-        return { first = h[1], last = h[2], s = h[3], a = h[4] ~= 0 and h[4] or nil, n = h[5] ~= 0 and h[5] or nil }
+        return {
+          first = h[1],
+          last = h[2],
+          s = h[3],
+          a = h[4] ~= 0 and h[4] or nil,
+          n = (h[5] or 0) ~= 0 and h[5] or nil,
+        }
       end, hunks),
     }
   end

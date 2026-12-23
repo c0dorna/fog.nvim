@@ -268,7 +268,13 @@ local function render_map()
       fog[#fog + 1] = {
         path = path,
         hunks = vim.tbl_map(function(h)
-          return { first = h[1], last = h[2], s = h[3], a = h[4] ~= 0 and h[4] or nil, n = h[5] ~= 0 and h[5] or nil }
+          return {
+            first = h[1],
+            last = h[2],
+            s = h[3],
+            a = h[4] ~= 0 and h[4] or nil,
+            n = (h[5] or 0) ~= 0 and h[5] or nil,
+          }
         end, hunks),
       }
     end

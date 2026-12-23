@@ -478,7 +478,7 @@ describe('project', function()
     assert.same({ 3, 2, 1 }, (select(2, p:shades())))
   end)
 
-  it('completes hunks that were saved without when they were found', function()
+  it('completes hunks saved without when they were found, whenever they come', function()
     vim.fn.delete(config.options.data, 'rf')
     p = reopen()
     h.sync(p, true)
@@ -486,12 +486,16 @@ describe('project', function()
     h.settle(p)
     foreign('a.txt', { '1', '2', '3', '4', '5', 'new' })
     local found = p:latest('a.txt').marks[6].n
-    p.state.foggy['a.txt'][1][5], p.state.dated = nil, nil
+    -- As an editor on an older version writes it, after this one upgraded.
+    p.state.foggy['a.txt'][1][5] = nil
     p:commit()
     p = reopen()
     p:reload()
     assert.equal(found, p:fog()[1].hunks[1].n)
     assert.same({ 2 }, (select(2, p:shades())))
+    p.state.foggy['a.txt'][1][5] = nil
+    assert.equal(0, (p:shades()(nil)))
+    assert.is_nil(p:fog()[1].hunks[1].n)
   end)
 
   it('undiscovers what was discovered, and nothing that was acknowledged', function()
