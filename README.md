@@ -248,3 +248,7 @@ spaced out, while the files you have open are always up to date.
 
 `make` checks formatting, lints and runs the tests. They need iris.nvim next to
 this checkout, installed through lazy.nvim, or at `IRIS_PATH`.
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE).
