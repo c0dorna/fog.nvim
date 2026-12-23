@@ -8,6 +8,8 @@ change files in places you would not think to open. Commit age can hint at
 that, but it cannot tell what *you* have seen. This plugin keeps track of
 exactly that, per line.
 
+![A teammate's change and an agent's newer one under fog of their own colours, cleared by looking, explained by :Fog status and acknowledged batch by batch](assets/demo.gif)
+
 | State | Looks like | Ends when |
 |---|---|---|
 | Undiscovered | shifted background, `▓` in the sign column | it stays on screen for a moment |
