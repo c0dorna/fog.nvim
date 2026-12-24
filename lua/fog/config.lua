@@ -41,10 +41,11 @@ M.defaults = {
   background = nil,
 
   -- What the fog is made of. nil is drifting mist with iris.nvim installed and
-  -- a plain tint without, false is always the plain tint. Or any iris effects,
-  -- given the contributor colour as '#rrggbb', faded for older batches, and how
-  -- much of it is left, 1 for the latest.
-  ---@type nil|false|fun(color: string, strength: number): IrisEffect[]
+  -- a plain tint without, false is always the plain tint. Or layers applied in
+  -- order, wirings of iris nodes or effects from `iris.fx.custom`, given the
+  -- contributor colour as '#rrggbb', faded for older batches, and how much of it
+  -- is left, 1 for the latest.
+  ---@type nil|false|fun(color: string, strength: number): (IrisNode|IrisEffect)[]
   effects = nil,
 
   minimap = { width = 48, border = 'rounded' },

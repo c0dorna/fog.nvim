@@ -194,16 +194,18 @@ require('fog').setup({
 looks the same in every repository. Uncommitted content has no author yet and
 uses your own colour.
 
-**With iris.nvim the fog can be made of any of its effects.** `effects` receives
-the contributor's colour, faded for older batches, and returns what to do to the
-background. Calm water instead of mist:
+**With iris.nvim the fog can be made of anything iris can wire.** `effects`
+receives the contributor's colour, faded for older batches, and how much of it
+is left, 1 for the latest. It returns layers applied in order over the
+background: wirings of iris nodes, or effects made with `iris.fx.custom`. Calm
+water instead of mist:
 
 ```lua
-effects = function(color)
-  local fx = require('iris.fx')
+effects = function(color, strength)
+  local n, recipes = require('iris.node'), require('iris.recipes')
   return {
-    fx.oceanic({ speed = 0.05, intensity = 0.4, blend = 'screen', alpha = 0.4 }),
-    fx.toward({ color = color, amount = 0.2 }),
+    n.blend({ over = recipes.oceanic({ speed = 0.05, intensity = 0.4 }), mode = 'screen', alpha = 0.4 * strength }),
+    n.mix({ b = color, amount = 0.2 * strength }),
   }
 end
 ```

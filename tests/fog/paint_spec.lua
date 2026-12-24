@@ -34,6 +34,22 @@ describe('paint', function()
     assert.are_not.equal(paint.selected().line, paint.groups('local').line)
   end)
 
+  it('paints with a wiring of iris nodes, and keeps sparks out of wide cells', function()
+    local n = require('iris.node')
+    config.options.effects = function(tint)
+      return {
+        n.mix({ b = tint, amount = 0.5 }),
+        n.colorize({ of = n.shape({ at = n.scatter({ density = 1, speed = 0 }), radius = 0 }), color = '#ffffff' }),
+      }
+    end
+    paint.reset()
+    local layers = paint.effects('local')
+    assert.same({ false, true }, { layers[1].point, layers[2].point })
+    local wide, cell = paint.sample('local', 0, 70, 5, 0, true), paint.sample('local', 0, 70, 5, 0, false)
+    assert.are_not.same({ r = 0x20, g = 0x20, b = 0x20 }, wide)
+    assert.same({ r = 255, g = 255, b = 255 }, cell)
+  end)
+
   it('reads a terminal background reply', function()
     assert.equal('#1a1b26', paint.parse_osc11('\027]11;rgb:1a1a/1b1b/2626'))
     assert.equal('#ff0080', paint.parse_osc11('\027]11;rgb:ff/00/80\027\\'))

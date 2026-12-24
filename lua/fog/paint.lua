@@ -15,6 +15,8 @@ local FADED = 0.72
 -- Cells are sampled as if every window had this size, so the fog does not jump
 -- when a window is resized.
 local WIDTH, HEIGHT = 120, 40
+-- Lines an iris wiring is run for at a time.
+local BLOCK = 64
 -- Colours closer than this share a group. Neovim has room for 20000 of them, and
 -- what is gone in a moment needs fewer.
 local GRAIN, COARSE = 3, 8
@@ -23,7 +25,14 @@ local LEVELS = 6
 
 ---@type table<string, { line: string, sign: string, seen: string }>
 local defined = {}
----@type table<string, IrisEffect[]|false>
+---@class FogLayer
+---@field effect? IrisEffect
+---@field graph? table compiled by iris
+---@field point boolean whether it puts small things in single cells
+---@field animated boolean
+---@field run? { time: number, result: table } the last frame it was run for
+
+---@type table<string, FogLayer[]|false>
 local effects = {}
 ---@type table<integer, string>
 local cells = {}
@@ -119,22 +128,50 @@ function M.selected()
   return defined.selected
 end
 
----The iris effects a contributor's fog is made of.
+-- What iris nodes put in single cells rather than spread over many.
+local POINTS = { scatter = true, shape = true, loop = true, threshold = true, noise_at = true }
+
+---Turns what an `effects` function returned into layers: effects made with
+---`iris.fx.custom` and wirings of iris nodes, in any mix.
+---@param list (IrisEffect|IrisNode)[]
+---@return FogLayer[]
+local function layers(list)
+  local node, graph = require('iris.node'), require('iris.engine.graph')
+  return vim.tbl_map(function(item)
+    if not node.is(item) then
+      return { effect = item, point = item.kind == 'point', animated = item.animated == true }
+    end
+    local compiled = graph.compile(item)
+    return {
+      graph = compiled,
+      point = vim.iter(compiled.order):any(function(each)
+        return POINTS[each.spec.name] == true
+      end),
+      animated = compiled.animated == true,
+    }
+  end, list)
+end
+
+---The iris layers a contributor's fog is made of. Needs an iris that builds
+---effects from nodes.
 ---@param key string|nil
 ---@param age? number
----@return IrisEffect[]|nil nil for the plain tint
+---@return FogLayer[]|nil nil for the plain tint
 function M.effects(key, age)
   key = authors.visible(key)
   local name = ('%s %g'):format(key, age or 0)
   if effects[name] == nil then
     effects[name] = false
-    if config.options.effects ~= false and pcall(require, 'iris.fx') then
+    if config.options.effects ~= false and pcall(require, 'iris.engine.graph') then
       local strength = 1 - (age or 0) * FADED
       local ok, result
       if config.options.effects then
         ok, result = pcall(config.options.effects, color.format(shade(key, age)), strength)
       else
         ok, result = pcall(require('fog.mist').effects, authors.color(key), strength)
+      end
+      if ok then
+        ok, result = pcall(layers, result)
       end
       effects[name] = ok and result
       if not ok then
@@ -151,8 +188,8 @@ end
 ---@return boolean
 function M.moves(key, age)
   return config.options.animation.fps > 0
-    and vim.iter(M.effects(key, age) or {}):any(function(effect)
-      return effect.animated == true
+    and vim.iter(M.effects(key, age) or {}):any(function(layer)
+      return layer.animated
     end)
 end
 
@@ -168,15 +205,58 @@ function M.sample(key, age, row, col, time, wide)
   local iris = require('iris.color')
   ground = ground or color.parse(M.background())
   local sample = { color = ground, row = row, col = col, width = WIDTH, height = HEIGHT }
-  for _, effect in ipairs(M.effects(key, age) or {}) do
-    local out = not (wide and effect.kind == 'point') and effect.fn(sample, { time = time, phase = 0 })
-    if out and effect.kind == 'recolor' then
-      sample.color = out
-    elseif out then
-      sample.color = iris.blend(sample.color, out, effect.blend, effect.alpha)
+  for _, layer in ipairs(M.effects(key, age) or {}) do
+    if not (wide and layer.point) then
+      local effect = layer.effect
+      local out = effect and effect.fn(sample, { time = time, phase = 0 })
+        or not effect and M.graph(layer, time, row).at(row, col, sample.color)
+      if out and effect and effect.kind ~= 'recolor' then
+        out = iris.blend(sample.color, out, effect.blend, effect.alpha)
+      end
+      sample.color = out or sample.color
     end
   end
   return sample.color
+end
+
+---What one frame of a wiring gives for a block of lines. A wiring is run once
+---per frame and block, then read per cell: sparks need to know which lines
+---there are, and lines are numbered as in the buffer, so they come in blocks.
+---What is under a cell is read through a probe, which `at` moves first.
+---@param layer FogLayer
+---@param time number milliseconds
+---@param row integer
+---@return { at: fun(row: integer, col: integer, under: FogRgb): FogRgb|nil }
+function M.graph(layer, time, row)
+  if not layer.run or layer.run.time ~= time then
+    layer.run = { time = time, blocks = {} }
+  end
+  local block = math.floor((row - 1) / BLOCK)
+  if not layer.run.blocks[block] then
+    local probe, rows = { color = ground, transparent = false }, {}
+    for line = block * BLOCK + 1, (block + 1) * BLOCK do
+      rows[#rows + 1] = line
+    end
+    local result = require('iris.engine.graph').run(layer.graph, {
+      time = time / 1000,
+      width = WIDTH,
+      height = HEIGHT,
+      top = rows[1],
+      bottom = rows[#rows],
+      rows = rows,
+      probe = probe,
+      under = function()
+        return probe.color
+      end,
+    })
+    layer.run.blocks[block] = {
+      at = function(at_row, col, under)
+        probe.color = under
+        return result.at(at_row, col)
+      end,
+    }
+  end
+  return layer.run.blocks[block]
 end
 
 ---What something lit by a contributor's fog looks like at its brightest.

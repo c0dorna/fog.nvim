@@ -154,9 +154,10 @@ Passed to `require('fog').setup()`.
                         then the terminal.
   effects               What the fog is made of. nil: drifting mist with
                         iris.nvim, a plain tint without. false: always the
-                        plain tint. Or function(color, strength) returning a
-                        list of iris effects. The colour is faded for older
-                        batches, strength is 1 for the latest.
+                        plain tint. Or function(color, strength) returning
+                        layers applied in order: wirings of iris nodes, or
+                        effects made with `iris.fx.custom`. The colour is
+                        faded for older batches, strength is 1 for the latest.
   minimap.width         Default 48.
   minimap.border        Default "rounded".
   max_file_size         Bytes. Larger files count as one place. Default 1 MiB.

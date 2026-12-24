@@ -4,11 +4,12 @@ local M = {}
 
 ---@param tint string '#rrggbb'
 ---@param strength number 1 for the latest batch, less for older ones
----@return IrisEffect[]
+---@return (IrisEffect|IrisNode)[] layers, applied in order
 function M.effects(tint, strength)
-  local fx, noise = require('iris.fx'), require('iris.noise')
+  local fx, noise, n, recipes = require('iris.fx'), require('iris.noise'), require('iris.node'), require('iris.recipes')
   local color = require('iris.color')
   local target = color.hex_to_rgb(tint)
+  local hue = color.rgb_to_hsl(target).h
 
   ---Two layers of noise moving at different speeds. Bent by each other they
   ---never repeat, and tear and close the way fog does.
@@ -16,6 +17,7 @@ function M.effects(tint, strength)
     kind = 'recolor',
     name = 'mist',
     animated = true,
+    positional = true,
     fn = function(cell, ctx)
       local time = ctx.time / 1000
       local x, y = cell.col / 26, cell.row / 5
@@ -26,13 +28,19 @@ function M.effects(tint, strength)
     end,
   })
   return {
-    fx.oceanic({ speed = 0.04, frequency = 1.1, intensity = 0.3, blend = 'screen', alpha = 0.1 * strength }),
+    n.blend({
+      over = recipes.oceanic({ speed = 0.04, frequency = 1.1, intensity = 0.3 }),
+      mode = 'screen',
+      alpha = 0.1 * strength,
+    }),
     mist,
-    fx.galaxy({
-      speed = 0.35,
-      density = 0.012,
-      hue = color.rgb_to_hsl(target).h,
-      blend = 'screen',
+    n.blend({
+      over = recipes.galaxy({
+        speed = 0.35,
+        density = 0.012,
+        color = color.rgb_to_hex(color.hsl_to_rgb({ h = hue, s = 0.7, l = 0.85 })),
+      }),
+      mode = 'screen',
       alpha = 0.22 * strength,
     }),
   }

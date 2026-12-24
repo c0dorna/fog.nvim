@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: c0dorna/iris.nvim
-          ref: 5229b9126972cfd29391f318d112712c45bfd71a
+          ref: e3945cdb777e27b395e151397d2869ba75a8ab8e
           path: .deps/iris.nvim
           persist-credentials: false
       - uses: rhysd/action-setup-vim@v1
