@@ -1,4 +1,4 @@
-# fog.nvim
+# <img src="assets/fog.png" height="120" align="center" alt=""> fog.nvim
 
 Code you have never looked at is covered in fog. Looking at it lifts the fog
 and leaves a trace. Acknowledging it makes it part of the map.
