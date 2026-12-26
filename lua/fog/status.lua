@@ -495,8 +495,11 @@ end
 ---@class FogStatus
 ---@field project FogProject
 ---@field title string
----@field win integer
----@field buf integer
+---@field win integer the float
+---@field from integer the window it is about
+---@field buf integer the buffer it is about
+---@field target? { first: integer, last: integer } the rows it is about, nil for a project
+---@field key? string which chunk those rows are, see `chunk`
 ---@field facts table[]
 ---@field rows table<integer, integer>|nil what they are about
 ---@field ask fun(): table[], table<integer, integer>|nil awaits both
@@ -506,16 +509,33 @@ end
 ---@type FogStatus|nil
 local open
 local clock = assert(vim.uv.new_timer())
+local settle = assert(vim.uv.new_timer())
+local GROUP = api.nvim_create_augroup('fog-status', { clear = true })
 
 function M.close()
   clock:stop()
+  settle:stop()
+  api.nvim_clear_autocmds({ group = GROUP })
   if open then
-    view.select(open.buf, nil)
-    if api.nvim_win_is_valid(open.win) then
-      api.nvim_win_close(open.win, true)
+    local shown = open
+    open = nil
+    view.select(shown.buf, nil)
+    if api.nvim_win_is_valid(shown.win) then
+      pcall(api.nvim_win_close, shown.win, true)
     end
   end
-  open = nil
+end
+
+---The float, while there is one. For tests and for whoever wants to move into it.
+---@return integer|nil
+function M.window()
+  return open and api.nvim_win_is_valid(open.win) and open.win or nil
+end
+
+---Whether the window it is about is the one in front, so the float can sit by its cursor.
+---@return boolean
+local function in_front()
+  return open ~= nil and api.nvim_get_current_win() == open.from and api.nvim_get_current_buf() == open.buf
 end
 
 local function render()
@@ -523,6 +543,9 @@ local function render()
     return M.close()
   end
   popup.update(open.win, vim.list_extend(vim.list_slice(open.facts), M.progress(open.project)))
+  if in_front() then
+    popup.place(open.win, open.title)
+  end
 end
 
 ---Asks again for what may have changed, if this is on screen.
@@ -552,27 +575,119 @@ function M.refresh(project)
   end)
 end
 
+---Which chunk some rows are: a selection is itself, a single row is the run of lines
+---around it that share its state, its author and when they were found, which is what
+---the window describes for it.
+---@param buf integer
+---@param first integer
+---@param last integer
+---@return string
+local function chunk(buf, first, last)
+  local attached = view.buffers[buf]
+  if first == last and attached then
+    for _, hunk in ipairs(align.hunks(attached.project:marks(attached.rel, view.text(buf)), true)) do
+      if hunk.first <= first and first <= hunk.last then
+        return hunk.first .. ':' .. hunk.last
+      end
+    end
+  end
+  return first .. ':' .. last
+end
+
+---The rows under the cursor now: the selection in visual mode, else the cursor's line.
+---@return integer first
+---@return integer last
+local function cursor_rows()
+  local row = api.nvim_win_get_cursor(0)[1]
+  if vim.fn.mode():match('^[vV\22]') then
+    local other = vim.fn.line('v')
+    return math.min(row, other), math.max(row, other)
+  end
+  return row, row
+end
+
+---Moves to what the cursor is on now: the same chunk only moves the float along, another
+---one asks again.
+local function follow()
+  if not open or not open.target or not in_front() then
+    return
+  end
+  local first, last = cursor_rows()
+  local key = chunk(open.buf, first, last)
+  if key ~= open.key then
+    open.key, open.target.first, open.target.last = key, first, last
+    open.title = 'fog ' .. span(first, last)
+    M.refresh(open.project)
+  end
+end
+
+---What closes it: insert mode, another window or buffer in front, a command line, and its
+---own window going away. Moving about, in the window or the float, keeps it.
+local function watch()
+  api.nvim_clear_autocmds({ group = GROUP })
+  local function close()
+    -- Some of these fire where a window may not be closed at once.
+    if not pcall(M.close) then
+      vim.schedule(M.close)
+    end
+  end
+  api.nvim_create_autocmd({ 'CursorMoved', 'ModeChanged' }, {
+    group = GROUP,
+    callback = function()
+      if in_front() and api.nvim_win_is_valid(open.win) then
+        popup.place(open.win, open.title)
+        settle:start(30, 0, vim.schedule_wrap(follow))
+      end
+    end,
+  })
+  api.nvim_create_autocmd('InsertEnter', { group = GROUP, callback = close })
+  api.nvim_create_autocmd('CmdlineEnter', { group = GROUP, pattern = ':', callback = close })
+  api.nvim_create_autocmd({ 'WinEnter', 'BufEnter' }, {
+    group = GROUP,
+    callback = function()
+      local win = api.nvim_get_current_win()
+      if open and win ~= open.win and not in_front() then
+        close()
+      end
+    end,
+  })
+  api.nvim_create_autocmd('WinClosed', {
+    group = GROUP,
+    callback = function(args)
+      if open and (tonumber(args.match) == open.win or tonumber(args.match) == open.from) then
+        vim.schedule(M.close)
+      end
+    end,
+  })
+end
+
 ---@param project FogProject
 ---@param title string
+---@param target? { first: integer, last: integer }
 ---@param ask fun(): table[]
-local function show(project, title, ask)
-  local buf = api.nvim_get_current_buf()
+local function show(project, title, target, ask)
+  local buf, from = api.nvim_get_current_buf(), api.nvim_get_current_win()
+  -- Asked again about what it shows: move into it. Asked about something else: show that.
+  local key = target and chunk(buf, target.first, target.last)
+  if open and api.nvim_win_is_valid(open.win) and open.buf == buf and open.from == from and open.key == key then
+    return api.nvim_set_current_win(open.win)
+  end
   git.spawn(function()
     local facts, rows = ask()
     -- The answer took a moment; it is of no use over another file.
     if api.nvim_get_current_buf() ~= buf then
       return
     end
-    -- The same question again moves into the window that is there.
-    if open and (open.buf ~= buf or open.title ~= title) then
-      M.close()
-    end
+    M.close()
     local win = popup.show(title, vim.list_extend(vim.list_slice(facts), M.progress(project)))
     open = {
       project = project,
       title = title,
       win = win,
+      from = from,
       buf = buf,
+      target = target,
+      key = key,
       facts = facts,
       rows = rows,
       ask = ask,
@@ -580,6 +695,7 @@ local function show(project, title, ask)
       again = false,
     }
     view.select(buf, rows)
+    watch()
     clock:start(INTERVAL, INTERVAL, vim.schedule_wrap(render))
   end)
 end
@@ -588,19 +704,19 @@ end
 ---@param first integer
 ---@param last integer
 function M.show(buf, first, last)
-  local attached = view.buffers[buf]
-  show(attached.project, 'fog ' .. span(first, last), function()
+  local attached, target = view.buffers[buf], { first = first, last = last }
+  show(attached.project, 'fog ' .. span(first, last), target, function()
     if view.buffers[buf] ~= attached then
       return open and open.facts or {}
     end
-    return M.describe(buf, first, math.min(last, api.nvim_buf_line_count(buf)))
+    return M.describe(buf, target.first, math.min(target.last, api.nvim_buf_line_count(buf)))
   end)
 end
 
 ---For where there is no file.
 ---@param project FogProject
 function M.show_project(project)
-  show(project, 'fog', function()
+  show(project, 'fog', nil, function()
     return overview(project)
   end)
 end

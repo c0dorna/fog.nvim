@@ -92,7 +92,7 @@ Install a hook that tells my Neovim plugin fog.nvim when you write files.
 
 | Command | Effect |
 |---|---|
-| `:Fog` | Toggle the minimap |
+| `:Fog` | Toggle the minimap. It stays open until `:q` in it, `:Fog` again, or `:Fog map close` |
 | `:Fog next` / `:Fog prev` | Go to the next place to explore, across files |
 | `:Fog ack` | Acknowledge the block under the cursor, or the selected lines |
 | `:Fog ack file` / `:Fog ack all` | Acknowledge what you have seen in the file or project |
@@ -100,7 +100,7 @@ Install a hook that tells my Neovim plugin fog.nvim when you write files.
 | `:Fog ack batch` / `:Fog ack batch 1-4 7` | Acknowledge what you have seen of the batch under the cursor, or of those you name |
 | `:Fog undo` | Take the last acknowledgement back, again for the one before it |
 | `:Fog undiscover` | Take the discovery of this block or the selected lines back. Add `file` or `all` for more |
-| `:Fog status` | Explain the line under the cursor, or the selected lines: state, when it was found, discovered and acknowledged, author, commit, what is left. Also shows live what the plugin is doing |
+| `:Fog status` | Explain the line under the cursor, or the selected lines: state, when it was found, discovered and acknowledged, author, commit, what is left. Also shows live what the plugin is doing. It follows the cursor to the next block, and closes on insert mode, another window or a `:` command |
 | `:Fog timeline` | Browse how the map looked at any moment |
 | `:Fog begin` ... `:Fog commit` | Announce that what you save in between is new to discover |
 | `:Fog rollback` | Cancel the announcement: what you saved since `begin` is known |
@@ -150,7 +150,7 @@ nobody ever opened are counted per directory and listed once unfolded.
 
 | Key | Effect |
 |---|---|
-| `<CR>` | Go there |
+| `<CR>` | Go there, the map staying open |
 | `o`, `<Tab>` | Fold or unfold |
 | `a` | Acknowledge what was seen below this node, or of this batch in the timeline |
 | `A` | Acknowledge everything below this node, or of this batch |
@@ -160,7 +160,6 @@ nobody ever opened are counted per directory and listed once unfolded.
 | `<`, `>` | The map one step earlier or later |
 | `[`, `]` | The map one batch earlier or later |
 | `t` | The timeline, and back |
-| `q`, `<Esc>` | Close |
 
 ## Configuration
 

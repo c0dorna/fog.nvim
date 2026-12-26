@@ -480,7 +480,12 @@ function M.rollback()
 end
 
 ---Toggles the overlay.
-function M.minimap()
+---Opens the minimap, or closes it when it is open. It stays until then.
+---@param action? 'close' only close it
+function M.minimap(action)
+  if action == 'close' then
+    return minimap.close()
+  end
   local p = here()
   if p then
     M.sync()
@@ -492,7 +497,7 @@ end
 function M.timeline()
   local p = here()
   if p then
-    minimap.open(p, 'timeline')
+    minimap.toggle(p, 'timeline')
   end
 end
 

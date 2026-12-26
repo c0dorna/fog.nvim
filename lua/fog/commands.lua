@@ -17,13 +17,13 @@ end
 M.list = {
   {
     name = 'map',
-    usage = ':Fog [map]',
+    usage = ':Fog [map [close]]',
     brief = 'Toggle the minimap',
     detail = {
       'Every place left to explore, as a tree. Files nobody ever opened are',
       'counted per directory and listed once you unfold it. Inside it:',
       '',
-      '  <CR>        go there',
+      '  <CR>        go there, the map staying open',
       '  o, <Tab>    fold or unfold',
       '  a           acknowledge what was seen below this node',
       '  A           acknowledge everything below this node',
@@ -32,10 +32,13 @@ M.list = {
       '  r           sync',
       '  <, >        the map as it was one step earlier or later',
       '  t           the timeline, see :Fog help timeline',
-      '  q, <Esc>    close',
+      '',
+      'It stays open while you work. It closes with :q inside it, with :Fog map',
+      'again, or with :Fog map close from anywhere.',
     },
-    run = function()
-      fog().minimap()
+    complete = { 'close' },
+    run = function(args)
+      fog().minimap(args[1])
     end,
   },
   {
@@ -82,7 +85,10 @@ M.list = {
       'and the longest Neovim ever had to wait for any of it.',
       'Where there is no file, only that and what is left.',
       '',
-      'Run it again to move into the window, q closes it.',
+      'It follows the cursor: moving to another block, or changing the selection,',
+      'shows that instead, and the window moves along. Entering insert mode, going',
+      'to another window or buffer, or starting a : command closes it. Run it again',
+      'without : (from a mapping) to move into the window, q closes it there.',
     },
     run = function(_, opts)
       fog().status({ range = opts.range > 0 and { opts.line1, opts.line2 } or nil })
@@ -181,7 +187,8 @@ M.list = {
       '  a           acknowledge what was seen of the batch on this line of the list',
       '  A           acknowledge all of that batch',
       '  t           back to the list, and from there to the present',
-      '  q, <Esc>    close',
+      '',
+      ':Fog timeline again closes it, :Fog map switches to the map.',
       '',
       'A + marks the files a step brought something new to.',
       '',

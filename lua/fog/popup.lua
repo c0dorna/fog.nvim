@@ -32,19 +32,48 @@ local function highlight(buf, lines)
   end
 end
 
----A small float at the cursor. It closes once the cursor moves; asking for the
----same thing again moves into it.
+---Where a float of this size goes by the cursor of the current window: below it when
+---there is room, above it when not, as hover windows do.
+---@param width integer
+---@param height integer
+---@param title string
+---@return table config for `nvim_open_win` or `nvim_win_set_config`
+local function beside_cursor(width, height, title)
+  local opts = vim.lsp.util.make_floating_popup_options(width, height, {
+    border = config.options.minimap.border,
+    title = ' ' .. title .. ' ',
+  })
+  opts.focusable = true
+  return opts
+end
+
+---A float at the cursor that stays until it is closed: unlike a hover window it does not
+---go away when the cursor moves, so it can follow it. `place` moves it.
 ---@param title string
 ---@param lines FogText
 ---@return integer win
 function M.show(title, lines)
-  local buf, win = vim.lsp.util.open_floating_preview(plain(lines), '', {
-    border = config.options.minimap.border,
-    title = ' ' .. title .. ' ',
-    focus_id = 'fog-' .. title,
-  })
+  local buf, text = vim.api.nvim_create_buf(false, true), plain(lines)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, text)
+  vim.bo[buf].modifiable, vim.bo[buf].bufhidden = false, 'wipe'
   highlight(buf, lines)
+  local width = 1
+  for _, line in ipairs(text) do
+    width = math.max(width, math.min(vim.fn.strdisplaywidth(line), vim.o.columns - 4))
+  end
+  local win = vim.api.nvim_open_win(buf, false, beside_cursor(width, math.min(#text, vim.o.lines - 4), title))
+  vim.wo[win].wrap, vim.wo[win].linebreak = true, true
+  vim.keymap.set('n', 'q', '<cmd>close<cr>', { buffer = buf, nowait = true })
   return win
+end
+
+---Moves a float back beside the cursor of the current window, at its present size, and
+---gives it a title.
+---@param win integer
+---@param title string
+function M.place(win, title)
+  local height = math.min(vim.api.nvim_win_text_height(win, {}).all, vim.o.lines - 4)
+  vim.api.nvim_win_set_config(win, beside_cursor(vim.api.nvim_win_get_width(win), height, title))
 end
 
 ---Puts something else into a float that is open. It never gets narrower, so it

@@ -30,7 +30,7 @@ and commits. Binary, empty and very large files count as a single place.
 ==============================================================================
 2. COMMANDS                                                              *:Fog*
 
-:Fog                      Toggle the |fog-minimap|.
+:Fog [map [close]]        Toggle the |fog-minimap|. `close` only closes it.
 
 :Fog next                 Go to the next or previous place to explore, across
 :Fog prev                 files. Undiscovered places first, then files nobody
@@ -46,8 +46,12 @@ and commits. Binary, empty and very large files count as a single place.
                           question is drawn in the colour `selected`, in the
                           text and in the list of what its batch changed, the
                           others in that of the batch. All of it is kept
-                          up to date while the window is open. Run it again to
-                          move into the window, `q` closes it.
+                          up to date while the window is open, and it follows
+                          the cursor: another block or a changed selection is
+                          shown instead, and the window moves along. Insert
+                          mode, another window or buffer, or a `:` command
+                          closes it. Run it again from a mapping to move into
+                          the window, `q` closes it there.
 
 :[range]Fog[!] ack [scope]                                           *:Fog-ack*
                           Acknowledge lines. With [range], those lines.
@@ -118,7 +122,10 @@ and commits. Binary, empty and very large files count as a single place.
 ==============================================================================
 3. MINIMAP                                                 *fog-minimap*
 
-  <CR>         Go to the place under the cursor
+It stays open while you work, until `:q` in it, `:Fog map` again or
+`:Fog map close`. `:Fog timeline` again closes the timeline.
+
+  <CR>         Go to the place under the cursor, the map staying open
   o  <Tab>     Fold or unfold
   a            Acknowledge what was discovered below this node, or of the batch
                under the cursor in the timeline
@@ -129,7 +136,6 @@ and commits. Binary, empty and very large files count as a single place.
   <  >         The map one step of the timeline earlier or later
   [  ]         The map one batch earlier or later
   t            The list of batches and steps, and back. <CR> on one shows it
-  q  <Esc>     Close
 
 ==============================================================================
 4. CONFIGURATION                                            *fog-config*

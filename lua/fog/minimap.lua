@@ -242,7 +242,7 @@ local function render_timeline()
   if #lines == 0 then
     add(nil, { 'Nothing has happened yet.', 'Comment' })
   end
-  return lines, rows, spans, ' fog timeline ', ' <CR> show  a A ack batch  t now  q close '
+  return lines, rows, spans, ' fog timeline ', ' <CR> show  a A ack batch  t now  :q close '
 end
 
 ---@param node FogNode
@@ -372,7 +372,7 @@ local function render_map()
         stop.step and ('step %d of %d'):format(stop.step, #stop.batch.steps) or 'acknowledged',
         os.date('%Y-%m-%d %H:%M', event.t)
       ),
-      ' < > step  [ ] batch  t timeline  q close '
+      ' < > step  [ ] batch  t timeline  :q close '
   end
   local writing = project.tx or writers.active(project.root)
   local title = (' fog %s%d %s%d%s%s '):format(
@@ -383,7 +383,7 @@ local function render_map()
     unopened.count > 0 and (' %d unopened'):format(unopened.count) or '',
     writing and ' writing' or ''
   )
-  return lines, rows, spans, title, ' a ack  u undo  < earlier  t timeline  q close '
+  return lines, rows, spans, title, ' a ack  u undo  < earlier  t timeline  :q close '
 end
 
 function M.render()
@@ -452,6 +452,19 @@ function M.go(path, line)
   vim.cmd('normal! zvzz')
 end
 
+---Back to the window the map was opened from, which stays open beside it, or to any
+---other window that is not a float.
+local function away()
+  if api.nvim_win_is_valid(open.from) then
+    return api.nvim_set_current_win(open.from)
+  end
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if api.nvim_win_get_config(win).relative == '' then
+      return api.nvim_set_current_win(win)
+    end
+  end
+end
+
 local function jump()
   local node, root = current(), open and open.project.root
   if not node then
@@ -459,11 +472,11 @@ local function jump()
   elseif node.stop then
     M.travel(node.stop)
   elseif node.never then
-    M.close()
+    away()
     M.go(root .. '/' .. node.path, 1)
   elseif node.hunk or node.file then
     local hunk = node.hunk or node.children[1].hunk
-    M.close()
+    away()
     M.go(root .. '/' .. node.path, hunk.first)
   else
     M.fold()
@@ -588,6 +601,16 @@ function M.open(project, mode)
   })
   vim.wo[win].cursorline, vim.wo[win].wrap, vim.wo[win].foldenable = true, false, false
   open = { win = win, buf = buf, from = from, project = project, rows = {}, folded = {}, mode = 'now', stops = {} }
+  -- It stays until it is closed on purpose; `:q` in it is one way, so forget it then.
+  api.nvim_create_autocmd('WinClosed', {
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      if open and open.win == win then
+        open = nil
+      end
+    end,
+  })
 
   for lhs, rhs in pairs({
     ['<CR>'] = jump,
@@ -619,11 +642,11 @@ function M.open(project, mode)
     [']'] = function()
       step(1, true)
     end,
-    q = M.close,
-    ['<Esc>'] = M.close,
   }) do
     vim.keymap.set('n', lhs, rhs, { buffer = buf, nowait = true })
   end
+  -- Not a way to close it any more, and here it would only start recording a macro.
+  vim.keymap.set('n', 'q', '<Nop>', { buffer = buf, nowait = true })
   if mode == 'timeline' then
     return toggle_timeline()
   end
@@ -642,13 +665,17 @@ function M.project()
   return open and api.nvim_win_is_valid(open.win) and open.project or nil
 end
 
+---Opens the map, or the timeline with `mode`. Asked again for what is on display, it
+---closes; asked for the other one, it switches to it.
 ---@param project FogProject
-function M.toggle(project)
-  if open and api.nvim_win_is_valid(open.win) then
-    M.close()
-  else
-    M.open(project)
+---@param mode? 'now'|'timeline'
+function M.toggle(project, mode)
+  if not (open and api.nvim_win_is_valid(open.win)) then
+    return M.open(project, mode)
+  elseif (open.mode == 'timeline') == (mode == 'timeline') then
+    return M.close()
   end
+  toggle_timeline()
 end
 
 return M
