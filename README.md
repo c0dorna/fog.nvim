@@ -8,7 +8,7 @@ change files in places you would not think to open. Commit age can hint at
 that, but it cannot tell what *you* have seen. This plugin keeps track of
 exactly that, per line.
 
-![A teammate's change and an agent's newer one under fog of their own colours, cleared by looking, explained by :Fog status and acknowledged batch by batch](assets/demo.gif)
+![A teammate's change and an agent's newer one under fog of their own colours, cleared by looking, explained by :Fog status as the cursor moves, then the map and the timeline beside the code, where a batch is acknowledged](assets/demo.gif)
 
 | State | Looks like | Ends when |
 |---|---|---|
@@ -90,76 +90,342 @@ Install a hook that tells my Neovim plugin fog.nvim when you write files.
 
 ## Commands
 
-| Command | Effect |
-|---|---|
-| `:Fog` | Toggle the minimap. It stays open until `:q` in it, `:Fog` again, or `:Fog map close` |
-| `:Fog next` / `:Fog prev` | Go to the next place to explore, across files |
-| `:Fog ack` | Acknowledge the block under the cursor, or the selected lines |
-| `:Fog ack file` / `:Fog ack all` | Acknowledge what you have seen in the file or project |
-| `:Fog! ack file` / `:Fog! ack all` | The same, unseen lines and unopened files included |
-| `:Fog ack batch` / `:Fog ack batch 1-4 7` | Acknowledge what you have seen of the batch under the cursor, or of those you name |
-| `:Fog undo` | Take the last acknowledgement back, again for the one before it |
-| `:Fog undiscover` | Take the discovery of this block or the selected lines back. Add `file` or `all` for more |
-| `:Fog status` | Explain the line under the cursor, or the selected lines: state, when it was found, discovered and acknowledged, author, commit, what is left. Also shows live what the plugin is doing. It follows the cursor to the next block, and closes on insert mode, another window or a `:` command |
-| `:Fog timeline` | Browse how the map looked at any moment |
-| `:Fog begin` ... `:Fog commit` | Announce that what you save in between is new to discover |
-| `:Fog rollback` | Cancel the announcement: what you saved since `begin` is known |
-| `:Fog cover all` / `:Fog cover <rev>` | Start over: put the fog back over everything, or over what changed since `rev`. Asks first |
-| `:Fog sync` | Look for changes now and report them in one line |
-| `:Fog enable` / `disable` / `toggle` | Master switch |
-| `:Fog reload` / `:Fog! reload` | Load the plugin again after an update, here or in every open Neovim. From a shell, `bin/fog reload` reaches every open Neovim too, older versions included |
-| `:Fog help [command]` | Show every command, or explain one |
+Every command is `:Fog` and a subcommand. `:Fog help [command]` explains any of
+them from inside Neovim.
 
-**A project you already know** starts covered like any other. `:Fog! ack all`
-takes all of it as known. `:Fog cover HEAD~20` then puts the fog back over the
-last twenty commits only.
+### map
 
-**`:Fog begin`** is for when whoever is typing is not whoever will need to know
-the code, such as on somebody else's machine. Every save until `:Fog commit` is
-to be discovered, text typed before but not saved yet included, and nothing is
-discovered by being on your screen meanwhile. `:Fog rollback` changes your mind.
-Outside Neovim the same announcement is `fog begin` and `fog commit`, from
-`bin/fog`. That one makes Neovim follow the files closely; it never marks your
-own saves.
+```vim
+:Fog                   " open the map, or close it when it is open
+:Fog map               " the same
+:Fog map close         " close it, from anywhere
+:Fog map vertical      " open it as a split on the right (the default, see minimap.layout)
+:Fog map horizontal    " open it as a split along the bottom
+```
 
-**Changed your mind?** `:Fog undo` makes lines what they were before they were
-acknowledged, even if the file has changed since. `:Fog undiscover` puts the fog
-back over what you discovered, and it stays while you look at it: only the next
-time you open the file does looking count again.
+```text
+Keys inside it, also listed along its bottom:
+<CR>         go to the place under the cursor, the map staying open
+o, <Tab>     fold or unfold
+a            acknowledge what was discovered below this line
+A            acknowledge everything below this line, undiscovered included
+u            take the last acknowledgement back
+U            undiscover what was discovered below this line
+r            sync
+<, >         the map one step of the timeline earlier or later
+[, ]         the map one batch earlier or later
+t            the timeline, and back
+```
 
-### Timeline
+![The map opening as a split on the right, listing a file and its places with counts and authors, and closing with :Fog map](assets/commands/map.gif)
+
+The map is every place left to explore, as a tree: directories, files and the
+blocks in them, with the signs and colours they have in the text, who wrote each
+block and the first words of it. What each directory and file holds is counted
+on the right, and files nobody ever opened are counted per directory and listed
+once you unfold it. It is a split, so the keys that move between windows reach
+it, and it stays open while you work until you close it on purpose: `:q` in it,
+`:Fog map` again, or `:Fog map close`. Icons come from mini.icons or
+nvim-web-devicons when either is installed, else from a Nerd Font.
+
+#### Going to a place
+
+![Moving down the map to a place and pressing Enter: the file opens at that block beside the map, then a file is folded and unfolded](assets/commands/map-jump.gif)
+
+`<CR>` on a place opens its file at that block in the window you came from, and
+the map stays open beside it. On a file it goes to its first place. `o` or
+`<Tab>` folds and unfolds; directories with nothing new inside start folded.
+
+#### Acknowledging from the map
+
+![A on a file acknowledges all of it and it leaves the map, u brings it back, U puts the fog back over what was discovered](assets/commands/map-ack.gif)
+
+`a` acknowledges what was discovered below the line under the cursor, and `A`
+everything there, undiscovered included. `u` takes the last acknowledgement
+back, and `U` puts the fog back over what was discovered there.
+
+#### The map as it was
+
+![Pressing < steps the map back through the timeline, the title naming the batch and step, then > steps forward and [ ] jump by batch](assets/commands/map-past.gif)
+
+`<` and `>` show the map as it was one step of the timeline earlier or later,
+and `[` and `]` one batch. The title says which batch and step is on display,
+and a `+` marks what that step brought. Past the last step is the present.
+
+### timeline
+
+```vim
+:Fog timeline              " open the map on its history, or close it when it is open
+:Fog timeline horizontal   " the same, along the bottom (vertical: on the right)
+```
+
+```text
+Keys inside it, also listed along its bottom:
+<CR>         show the map as it was at that step
+a            acknowledge what was discovered of the batch under the cursor
+A            acknowledge all of that batch
+u            take the last acknowledgement back
+b            show bursts of finds as one step, or each find apart
+t            the map as it is now, and from there back to the list
+```
+
+![The timeline listing three batches with their steps and acknowledgements, latest first, then closing](assets/commands/timeline.gif)
 
 History comes in batches. A batch is everything between two acknowledgements:
 each time new code appears is a step of it, and the acknowledgement is its end.
-`:Fog timeline` lists them, and the minimap shows the map as it was at any step.
+The timeline lists them, latest first, with how much of each is left. Colours
+tell batches apart wherever the fog is drawn: the hue is whoever wrote the code,
+the brightness its age. The latest batch with something left is the brightest,
+and older ones fade toward the background.
 
-Colours tell batches apart wherever the fog is drawn. The hue is whoever wrote
-the code. The brightness is the age: the latest batch with something left is the
-brightest, and older ones fade toward the background. Once you are familiar with
-the older ones, `:Fog ack batch 1-4` takes them out of the way, and so does `a`
-on a batch in the timeline.
+#### Showing a step
 
-`:Fog status` lists everything the batch under the cursor changed, step by step.
-The change you are looking at has a colour of its own, in the list and in the
-text, next to the others in the colour of the batch.
+![Enter on a step shows the map as it was then, < goes one step further back, t returns to the present map and t again to the list](assets/commands/timeline-show.gif)
 
-### Minimap
+`<CR>` on a step shows the map as it was right after it; from there `<`, `>`,
+`[` and `]` move through history as in the map. `t` goes to the map as it is
+now, and from there back to the list.
 
-Every place left to explore, as a tree, with the same signs and colours. Files
-nobody ever opened are counted per directory and listed once unfolded.
+#### Acknowledging a batch
 
-| Key | Effect |
-|---|---|
-| `<CR>` | Go there, the map staying open |
-| `o`, `<Tab>` | Fold or unfold |
-| `a` | Acknowledge what was seen below this node, or of this batch in the timeline |
-| `A` | Acknowledge everything below this node, or of this batch |
-| `u` | Take the last acknowledgement back |
-| `U` | Undiscover what was discovered below this node |
-| `r` | Sync |
-| `<`, `>` | The map one step earlier or later |
-| `[`, `]` | The map one batch earlier or later |
-| `t` | The timeline, and back |
+![A on a batch acknowledges all of it, the fog leaving its lines, then u takes it back](assets/commands/timeline-ack.gif)
+
+Once you are familiar with an older batch, `a` on it acknowledges what was
+discovered of it, `A` all of it, and `u` takes that back. `:Fog ack batch`
+does the same by number.
+
+#### Bursts
+
+![Three finds a few seconds apart shown as one step, then b shows them as three steps and b again as one](assets/commands/timeline-bursts.gif)
+
+Finds within `timeline.burst` seconds of the previous one, 10 by default, are
+one step, as when a build writes a directory full of files. The step counts
+everything in its burst, and the map at that step points out all of it. `b`
+shows the finds apart, and `b` again as one.
+
+### status
+
+```vim
+:Fog status            " explain the line under the cursor
+:[range]Fog status     " explain those lines, place by place; in visual mode, the selection
+```
+
+![:Fog status on a discovered block: its state, when it was found and seen, who wrote it in which commit, what is left, what to do next and the rest of its batch](assets/commands/status.gif)
+
+A window by the cursor that explains a line: its state, when it was found,
+discovered and acknowledged, who wrote it and in which commit, the block it
+belongs to, how much is left in the file and the project, and what to do next.
+Below that, everything its batch changed, step by step, with the change in
+question in a colour of its own, in the list and in the text. Then what the
+plugin is doing in the background, and in the bottom right corner how long the
+window took to put together. All of it stays up to date while it is open.
+
+#### It follows the cursor
+
+![Moving the cursor down: the window moves along, and once the cursor leaves the block it explains the next one](assets/commands/status-follow.gif)
+
+The window moves along with the cursor. Inside the same block it stays as it
+is; on another block it explains that one instead, and its title says which
+lines it is about. In a window not much wider than it, it sits in the middle.
+
+#### A selection
+
+![Selecting ten lines and running :Fog status: one line per place in them, with its author, commit, date and batch](assets/commands/status-selection.gif)
+
+With a range or a selection it explains those lines place by place: one line
+each, with its state, author, commit, date and batch.
+
+#### Moving into it
+
+![Ctrl-w j moves into the window below the cursor, j scrolls it, Ctrl-w k goes back, and :Fog status again moves in too](assets/commands/status-enter.gif)
+
+Running it again on the same block moves into it, from a mapping or the command
+line. The keys that move between windows reach it too when it lies in their
+direction: `<C-w>h`, `j`, `k`, `l` and any mapping of yours that does only that.
+Inside it, the opposite key goes back. While you are in it, the cursor moves
+there and not in the text.
+
+#### Closing it
+
+![q closes it, then insert mode closes it, then typing a command other than :Fog status closes it](assets/commands/status-close.gif)
+
+`q` closes it, from inside it or from the window it is about; whatever `q` was
+in that buffer comes back. Insert mode, another window or buffer, or a `:`
+command other than `:Fog status` closes it too. From inside it, a command is
+about it, so `:q` closes only it.
+
+#### The close button
+
+![The mouse moves over the [q] in the top right corner, which lights up, and a click closes the window](assets/commands/status-button.gif)
+
+The `[q]` in its top right corner closes it with a click, or with `<CR>` on it.
+With iris.nvim it glows under the mouse, which needs `mousemoveevent`: fog turns
+it on only while the window is open, and `status.hover = false` leaves it alone.
+
+#### Burning away
+
+![With status.close set to burn, q makes the window catch fire from the bottom, turn to smoke and fade, showing the code beneath](assets/commands/status-burn.gif)
+
+With iris.nvim and `status = { close = 'burn' }`, the window burns away as it
+closes. It is off by default. `status.close` also takes a wiring of iris nodes,
+run over the window's cells with its age from 0 to 1 as the time, or a function
+of the window and a callback for when it is over. `status.duration` is how long
+it takes.
+
+### next, prev
+
+```vim
+:Fog next              " go to the next place to explore, across files
+:Fog prev              " go to the previous one
+```
+
+![:Fog next three times goes from the open file to the next place in another file and on, then :Fog prev goes back one](assets/commands/next-prev.gif)
+
+Goes to the closest place to explore after or before the cursor, opening another
+file when this one has none left that way. Undiscovered places come first, then
+files nobody ever opened, then places discovered but not acknowledged.
+
+### ack
+
+```vim
+:Fog ack               " acknowledge the block under the cursor
+:[range]Fog ack        " acknowledge those lines; in visual mode, the selection
+:Fog ack file          " acknowledge what was discovered in this file
+:Fog ack all           " acknowledge what was discovered in the project
+:Fog ack batch         " acknowledge what was discovered of the batch under the cursor
+:Fog ack batch 1-4 7   " acknowledge what was discovered of batches 1 to 4 and 7
+:Fog! ack file         " with !, undiscovered lines too, in every scope but the block,
+:Fog! ack all          "   and files nobody ever opened
+```
+
+![:Fog ack on a block: its sign goes away and the line is known](assets/commands/ack.gif)
+
+Acknowledging is saying you know the code now: the sign goes away and the lines
+are known until somebody changes them. Without `!` only what you have seen is
+acknowledged, so nothing becomes known without having been on your screen.
+
+#### A range
+
+![Selecting three lines of a block and running :Fog ack acknowledges just those lines](assets/commands/ack-range.gif)
+
+With a range or a selection, exactly those lines and nothing else.
+
+#### A file, or everything
+
+![:Fog ack file acknowledges what was seen in the file, :Fog! ack file the rest of it, :Fog undo brings it back, and :Fog! ack all takes the whole project as known](assets/commands/ack-scopes.gif)
+
+`file` and `all` acknowledge what was discovered in the file or the project, and
+with `!` everything there. A project you already know starts covered like any
+other: `:Fog! ack all` takes all of it as known.
+
+#### A batch
+
+![:Fog! ack batch on a block acknowledges all of its batch, :Fog undo brings it back, and :Fog! ack batch 3 does the same by number](assets/commands/ack-batch.gif)
+
+`batch` acknowledges the batch under the cursor, or the batches you name, in the
+colours the status window and the timeline show them in.
+
+### undo
+
+```vim
+:Fog undo              " take the last acknowledgement back; again for the one before it
+```
+
+![:Fog! ack all clears every sign, then :Fog undo brings the fog back exactly as it was](assets/commands/undo.gif)
+
+The lines are again what they were before the acknowledgement, even if the file
+has changed since. Repeat it for the ones before, up to fifty. Not possible past
+a `cover`.
+
+### undiscover
+
+```vim
+:Fog undiscover            " put the fog back over what was discovered in the block under the cursor
+:[range]Fog undiscover     " over those lines; in visual mode, the selection
+:Fog undiscover file       " over what was discovered in this file
+:Fog undiscover all        " over what was discovered in the project
+```
+
+![:Fog undiscover on a discovered block: the fog comes back over it and stays while it is on screen](assets/commands/undiscover.gif)
+
+Takes discoveries back. The fog stays while you look at it: only the next time
+you open the file does looking count again.
+
+### cover
+
+```vim
+:Fog cover all         " put the fog back over everything; asks first
+:Fog cover HEAD~20     " over what changed since that revision, and take the rest as known
+:Fog! cover all        " with !, without asking
+```
+
+![:Fog cover all asks first, and after y every line of the file is undiscovered again](assets/commands/cover.gif)
+
+Starts over. `all` makes every line undiscovered again; a revision does so for
+what changed since then and takes everything else as known, so `:Fog cover
+HEAD~20` covers the last twenty commits only. It throws away what was discovered
+and acknowledged, so it asks first. A revision needs git.
+
+### begin, commit, rollback
+
+```vim
+:Fog begin             " announce that what you save from now on is new to discover
+:Fog commit            " end it: what was saved under it is to be discovered
+:Fog rollback          " cancel it: what was saved under it is known
+```
+
+![After :Fog begin a line is typed and saved, and :Fog commit covers it in fog](assets/commands/begin-commit.gif)
+
+For when whoever is typing is not whoever will need to know the code, such as
+on somebody else's machine. Every save until `:Fog commit` is to be discovered,
+text typed before but not saved yet included, and nothing is discovered by
+being on your screen meanwhile. Leaving Neovim commits. Outside Neovim the same
+announcement is `fog begin` and `fog commit`, from `bin/fog`; that one makes
+Neovim follow the files closely and never marks your own saves.
+
+#### Rollback
+
+![After :Fog begin a line is typed and saved, and :Fog rollback leaves it known](assets/commands/rollback.gif)
+
+`:Fog rollback` changes your mind: what was saved under the announcement is
+known, and the text stays.
+
+### sync
+
+```vim
+:Fog sync              " look for changes now, and report them in one line
+```
+
+![A file changes outside Neovim, and :Fog sync reports it and covers the new lines in fog](assets/commands/sync.gif)
+
+Fog looks for changes on its own when Neovim starts, gains focus, reads or
+writes a file, or hears from `bin/fog`. `:Fog sync` looks now, and says how many
+files changed since the last look, in how many ranges, and how much is
+undiscovered or was never opened.
+
+### enable, disable, toggle
+
+```vim
+:Fog enable            " show the fog, and keep track of what you see
+:Fog disable           " hide it and stop
+:Fog toggle            " one or the other
+```
+
+![:Fog toggle hides every sign and tint, and :Fog toggle again brings them back](assets/commands/toggle.gif)
+
+The master switch. What is written while it is off is undiscovered once it is
+on again.
+
+### help
+
+```vim
+:Fog help              " every command, in a split that q closes
+:Fog help ack          " one of them, explained
+```
+
+![:Fog help opens the list of commands in a split, and :Fog help ack explains that one](assets/commands/help.gif)
+
+Every command with a line about it, or one command with everything it accepts.
 
 ## Configuration
 
@@ -183,7 +449,19 @@ require('fog').setup({
   background = nil,                        -- the colour to shift, detected when nil
   effects = nil,                           -- false: plain tint, or a function, see below
 
-  minimap = { width = 48, border = 'rounded' },
+  minimap = {
+    layout = 'vertical',                   -- a split on the right, or 'horizontal' along the bottom
+    width = 48,                            -- of the vertical split
+    height = 16,                           -- of the horizontal one
+    icons = true,                          -- mini.icons or nvim-web-devicons if installed, else a Nerd Font
+  },
+  timeline = { burst = 10 },               -- seconds: finds this close together are one step
+  status = {
+    border = 'rounded',
+    hover = true,                          -- only with iris.nvim: light up [q] under the mouse
+    close = false,                         -- only with iris.nvim: 'burn', an iris wiring or a function
+    duration = 500,                        -- ms the close effect takes
+  },
   max_file_size = 1024 * 1024,             -- bytes; larger files count as one place
   data = vim.fn.stdpath('data') .. '/fog',
 })

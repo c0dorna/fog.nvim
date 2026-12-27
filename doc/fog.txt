@@ -5,7 +5,7 @@ CONTENTS                                                  *fog-contents*
 
   1. Introduction ............................ |fog|
   2. Commands ................................ |:Fog|
-  3. Minimap ................................. |fog-minimap|
+  3. Minimap and timeline .................... |fog-minimap|
   4. Configuration ........................... |fog-config|
   5. Writers outside Neovim .................. |fog-writers|
   6. Lua API ................................. |fog-api|
@@ -30,7 +30,11 @@ and commits. Binary, empty and very large files count as a single place.
 ==============================================================================
 2. COMMANDS                                                              *:Fog*
 
-:Fog [map [close]]        Toggle the |fog-minimap|. `close` only closes it.
+:Fog [map [{arg}]]        Toggle the |fog-minimap|. {arg} is one of:
+                            close       only close it
+                            vertical    open it as a split on the right
+                            horizontal  open it as a split along the bottom
+                          Without one, `minimap.layout` decides.
 
 :Fog next                 Go to the next or previous place to explore, across
 :Fog prev                 files. Undiscovered places first, then files nobody
@@ -48,10 +52,30 @@ and commits. Binary, empty and very large files count as a single place.
                           others in that of the batch. All of it is kept
                           up to date while the window is open, and it follows
                           the cursor: another block or a changed selection is
-                          shown instead, and the window moves along. Insert
-                          mode, another window or buffer, or a `:` command
-                          closes it. Run it again from a mapping to move into
-                          the window, `q` closes it there.
+                          shown instead, and the window moves along. In a
+                          window not much wider than it, it sits in the
+                          middle of that window.
+
+                          Run it again on the same block, from a mapping or
+                          the command line, to move into it. The keys that
+                          move between windows reach it too when it lies in
+                          their direction: `<C-w>h` `j` `k` `l` and any
+                          mapping of yours that does only that, borrowed in
+                          that buffer while it is open. Inside it, the
+                          opposite key goes back.
+
+                          `q` closes it, from inside it or from the window it
+                          is about, and so does the `[q]` in its top right
+                          corner, with a click or <CR>. Whatever `q` was in
+                          that buffer comes back. Insert mode or another
+                          window or buffer closes it too, and so does a `:`
+                          command other than this one: the command line hides
+                          it at once. From inside it, a command is about it,
+                          so `:q` closes only it.
+
+                          The bottom right corner says how long the window
+                          took to put together and draw. With iris.nvim, see
+                          `status.hover` and `status.close`.
 
 :[range]Fog[!] ack [scope]                                           *:Fog-ack*
                           Acknowledge lines. With [range], those lines.
@@ -76,10 +100,13 @@ and commits. Binary, empty and very large files count as a single place.
                           file is on screen, until it is opened the next time:
                           after it was on no window, or with |:edit|.
 
-:Fog timeline                                                   *:Fog-timeline*
+:Fog timeline [{layout}]                                        *:Fog-timeline*
                           Browse the history of the map. Everything between
                           two acknowledgements is a batch, each time new code
-                          appears is a step of it. See |fog-minimap|.
+                          appears is a step of it, and finds close together
+                          are one step, see `timeline.burst`. See
+                          |fog-minimap|. {layout} is `vertical` or
+                          `horizontal`, as for `:Fog map`.
                           Fog is at its brightest for the latest batch with
                           something left, and fades the older the batch is.
 
@@ -120,10 +147,16 @@ and commits. Binary, empty and very large files count as a single place.
                           `q` closes.                                *:Fog-help*
 
 ==============================================================================
-3. MINIMAP                                                 *fog-minimap*
+3. MINIMAP AND TIMELINE                                    *fog-minimap*
 
-It stays open while you work, until `:q` in it, `:Fog map` again or
-`:Fog map close`. `:Fog timeline` again closes the timeline.
+A split, on the right or along the bottom, so the keys that move between
+windows reach it. Its title is in its top line and its keys are listed along
+its bottom. It stays open while you work, until `:q` in it, `:Fog map` again
+or `:Fog map close`. `:Fog timeline` again closes the timeline.
+
+Directories, files and places are listed as a tree, with icons from
+mini.icons or nvim-web-devicons when either is installed, else from a Nerd
+Font. What each holds is counted on the right.
 
   <CR>         Go to the place under the cursor, the map staying open
   o  <Tab>     Fold or unfold
@@ -136,6 +169,7 @@ It stays open while you work, until `:q` in it, `:Fog map` again or
   <  >         The map one step of the timeline earlier or later
   [  ]         The map one batch earlier or later
   t            The list of batches and steps, and back. <CR> on one shows it
+  b            In the list: show bursts of finds as one step, or each apart
 
 ==============================================================================
 4. CONFIGURATION                                            *fog-config*
@@ -164,8 +198,24 @@ Passed to `require('fog').setup()`.
                         layers applied in order: wirings of iris nodes, or
                         effects made with `iris.fx.custom`. The colour is
                         faded for older batches, strength is 1 for the latest.
-  minimap.width         Default 48.
-  minimap.border        Default "rounded".
+  minimap.layout        "vertical" for a split on the right, "horizontal"
+                        for one along the bottom. Default "vertical".
+  minimap.width         Of the vertical split. Default 48.
+  minimap.height        Of the horizontal split. Default 16.
+  minimap.icons         File and folder icons in the tree. Default true.
+  timeline.burst        Seconds: what is found this soon after the previous
+                        find joins its step. 0 gives every find its own.
+                        Default 10. `b` in the timeline switches.
+  status.border         Of the status window. Default "rounded".
+  status.hover          With iris.nvim, light the `[q]` up under the mouse.
+                        Turns 'mousemoveevent' on while the window is open.
+                        Default true.
+  status.close          With iris.nvim, what plays as the status window
+                        closes: false, "burn", a wiring of iris nodes run
+                        over its cells with its age from 0 to 1 as the time,
+                        or function(win, done) that calls done once it is
+                        over. Default false.
+  status.duration       Milliseconds the close effect takes. Default 500.
   max_file_size         Bytes. Larger files count as one place. Default 1 MiB.
   data                  Where state is kept. `fog` needs the same path in
                         $FOG_DATA when this is changed.
@@ -186,7 +236,8 @@ so. Content written without an announcement is found too, only later.
 
   setup(options)
   enable()  disable()  toggle()
-  minimap()             Toggle the minimap
+  minimap(arg)          Toggle the minimap. arg: 'close', 'vertical' or
+                        'horizontal'
   next()  prev()
   status(opts)          opts: `range` { first, last }. Defaults to the
                         visual selection, then to the cursor line.
@@ -197,7 +248,7 @@ so. Content written without an announcement is found too, only later.
   undiscover(scope, opts)
                         opts: `range` { first, last }
   begin()  commit()  rollback()
-  timeline()            Open the minimap on the timeline
+  timeline(layout)      Open the minimap on the timeline
   cover(target, opts)   target: 'all' or a revision. opts: `force` boolean,
                         does not ask
   sync()                Look for changes, quietly
