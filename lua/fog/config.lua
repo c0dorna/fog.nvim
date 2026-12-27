@@ -48,7 +48,16 @@ M.defaults = {
   ---@type nil|false|fun(color: string, strength: number): (IrisNode|IrisEffect)[]
   effects = nil,
 
-  minimap = { width = 48, border = 'rounded' },
+  -- The map and the timeline: a split on the right, or along the bottom with
+  -- 'horizontal'. Width is for the first, height for the second. Icons come
+  -- from mini.icons or nvim-web-devicons when either is installed, else from a
+  -- Nerd Font; false leaves them out.
+  minimap = { layout = 'vertical', width = 48, height = 16, icons = true },
+
+  -- Things found this many seconds apart are one step of the timeline, as when
+  -- a build writes many files. 0 gives every find a step. `b` in the timeline
+  -- switches between the two while it is open.
+  timeline = { burst = 10 },
 
   status = {
     border = 'rounded',

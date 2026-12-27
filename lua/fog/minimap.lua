@@ -1,4 +1,4 @@
----An overlay listing every place left to explore, as a tree. It can also show
+---A side window listing every place left to explore, as a tree. It can also show
 ---how that looked at any step of the timeline, and list those steps.
 local M = {}
 
@@ -25,6 +25,7 @@ local CROWDED = 200
 ---@field unopened? integer files nobody opened
 ---@field never? boolean a file nobody opened
 ---@field new? boolean the step on display brought something to it
+---@field range_width? integer how wide the widest range of its file is
 
 ---@class FogMinimap
 ---@field win integer
@@ -36,6 +37,8 @@ local CROWDED = 200
 ---@field mode 'now'|'past'|'timeline'
 ---@field stop? integer which stop of the timeline is on display
 ---@field stops table[] see `FogTimeline:stops`
+---@field footer? string the keys of the view on display
+---@field legend? integer the window listing them
 
 ---@type FogMinimap|nil
 local open
@@ -137,6 +140,36 @@ local function main_author(counts)
   return best
 end
 
+-- Nerd Font glyphs for when no icon plugin is around: folders shut and open, a file.
+local FOLDER, OPEN, FILE = '\u{e5ff}', '\u{e5fe}', '\u{f15b}'
+
+---The icon of a file or folder and its highlight. Goes by mini.icons when it is set
+---up, then nvim-web-devicons, the order oil.nvim asks them in; neither is needed.
+---@param name string
+---@param folder boolean
+---@param opened? boolean
+---@return string icon
+---@return string group
+function M.icon(name, folder, opened)
+  if not config.options.minimap.icons then
+    return '', 'Normal'
+  end
+  ---@diagnostic disable-next-line: undefined-field
+  if _G.MiniIcons then
+    local icon, group = require('mini.icons').get(folder and 'directory' or 'file', name)
+    return icon, group or 'Normal'
+  end
+  if folder then
+    return opened and OPEN or FOLDER, 'Directory'
+  end
+  local ok, devicons = pcall(require, 'nvim-web-devicons')
+  local icon, group
+  if ok then
+    icon, group = devicons.get_icon(name, vim.fn.fnamemodify(name, ':e'), { default = false })
+  end
+  return icon or FILE, group or 'Normal'
+end
+
 ---@param count integer
 ---@param noun string
 ---@return string
@@ -224,10 +257,23 @@ local function render_timeline()
         { os.date('  %Y-%m-%d', math.floor(event.t)) .. (batch.ack and '' or ', still open'), 'Comment' }
       add({ stop = i, batch = batch.index }, unpack(chunks))
     end
+    -- A step that stands for a burst counts everything in it.
+    local members = stop.step and stop.batch.members[stop.step] or { stop.at }
+    if #members > 1 then
+      local sum = { k = event.k, t = event.t, l = 0, c = 0 }
+      for _, member in ipairs(members) do
+        sum.l, sum.c = sum.l + (events[member].l or 0), sum.c + (events[member].c or 0)
+      end
+      event = sum
+    end
     local what = {
       visit = ('first visit, %d files'):format(event.c or 0),
       cover = ('%d files covered again'):format(event.c or 0),
-      found = ('%s in %s new'):format(M.plural(event.l or 0, 'place'), M.plural(event.c or 0, 'file')),
+      found = ('%s in %s new%s'):format(
+        M.plural(event.l or 0, 'place'),
+        M.plural(event.c or 0, 'file'),
+        #members > 1 and (', %d finds in a row'):format(#members) or ''
+      ),
       ack = 'acknowledged '
         .. ((event.l or 0) > 0 and M.plural(event.l, 'line') .. ' in ' or '')
         .. M.plural(event.c or 0, 'file'),
@@ -242,7 +288,11 @@ local function render_timeline()
   if #lines == 0 then
     add(nil, { 'Nothing has happened yet.', 'Comment' })
   end
-  return lines, rows, spans, ' fog timeline ', ' <CR> show  a A ack batch  t now  :q close '
+  return lines,
+    rows,
+    spans,
+    ' fog timeline ',
+    ' <CR> show  a ack batch  A ack all of it  u undo  b bursts  t now  :q close '
 end
 
 ---@param node FogNode
@@ -283,7 +333,17 @@ local function render_map()
   else
     fog, unopened = project:fog(), project:unopened()
   end
-  local root = M.tree(fog, unopened.dirs, event and event.k == 'found' and event.f or nil)
+  -- What a step brought, all of its burst included.
+  local new
+  if event and event.k == 'found' then
+    new = {}
+    for _, member in ipairs(stop.step and stop.batch.members[stop.step] or { stop.at }) do
+      for path in pairs(project.timeline:events()[member].f or {}) do
+        new[path] = true
+      end
+    end
+  end
+  local root = M.tree(fog, unopened.dirs, new)
   local lines, rows, spans, cache = {}, {}, {}, {}
   local places = 0
   for _, file in ipairs(fog) do
@@ -296,6 +356,8 @@ local function render_map()
       local hunk = node.hunk
       local glyph, group = paint.sign(hunk.a, hunk.s, (shade(hunk.n)))
       local range = hunk.first == hunk.last and tostring(hunk.first) or hunk.first .. '-' .. hunk.last
+      -- Ranges of one file share a width, so what each place says starts in one column.
+      range = range .. (' '):rep(math.max(0, (node.range_width or #range) - #range))
       -- The text of back then is not kept, and the lines have moved since.
       lines[row + 1] = ('%s%s %s  %s'):format(indent, glyph, range, past and '' or preview(project, node, cache))
       local at = #indent + #glyph
@@ -306,14 +368,19 @@ local function render_map()
         spans[#spans + 1] = { row, line = paint.groups(hunk.a, (shade(hunk.n))).line }
       end
       if authors.visible(hunk.a) ~= authors.LOCAL then
-        spans[#spans + 1] = { row, name = authors.name(hunk.a), group = group }
+        spans[#spans + 1] = { row, right = { { ' ' .. authors.name(hunk.a) .. ' ', group } } }
       end
       rows[row + 1] = node
       return
     elseif node.never then
       local glyph, group = paint.sign(nil, align.UNSEEN, (shade(project:rule(node.path).n)))
-      lines[row + 1] = ('%s%s %s'):format(indent, glyph, node.name)
+      local icon, icon_group = M.icon(node.name, false)
+      icon = icon ~= '' and icon .. ' ' or ''
+      lines[row + 1] = ('%s%s %s%s'):format(indent, glyph, icon, node.name)
       spans[#spans + 1] = { row, #indent, #indent + #glyph, group }
+      spans[#spans + 1] = { row, #indent + #glyph + 1, #indent + #glyph + 1 + #icon, icon_group }
+      spans[#spans + 1] = { row, #indent + #glyph + 1 + #icon, #lines[row + 1], 'Comment' }
+      spans[#spans + 1] = { row, right = { { ' never opened ', 'Comment' } } }
       rows[row + 1] = node
       return
     end
@@ -323,20 +390,38 @@ local function render_map()
       -- Without anything new inside, a directory is only worth its count.
       folded = node.file and places > CROWDED or not node.file and node.counts[1] + node.counts[2] == 0
     end
-    lines[row + 1] = ('%s%s %s%s'):format(indent, folded and '▸' or '▾', node.new and '+ ' or '', node.name)
-    spans[#spans + 1] = { row, #indent, #lines[row + 1], node.file and 'Normal' or 'Directory' }
+    local icon, icon_group = M.icon(node.name, not node.file, not folded)
+    icon = icon ~= '' and icon .. ' ' or ''
+    local head = ('%s%s %s'):format(indent, folded and '▸' or '▾', icon)
+    lines[row + 1] = head .. (node.new and '+ ' or '') .. node.name .. (node.file and '' or '/')
+    spans[#spans + 1] = { row, #indent, #head - #icon, 'Comment' }
+    spans[#spans + 1] = { row, #head - #icon, #head, icon_group }
+    spans[#spans + 1] = { row, #head, #lines[row + 1], node.file and 'Normal' or 'Directory' }
+    -- What is inside, on the right: places per state, then files nobody opened.
+    local right = {}
     for state = 1, 2 do
       if node.counts[state] > 0 then
         local glyph, group = paint.sign(main_author(node.authors[state]), state, (shade(node.latest[state])))
-        local label = (' %s%d'):format(glyph, node.counts[state])
-        spans[#spans + 1] = { row, #lines[row + 1], #lines[row + 1] + #label, group }
-        lines[row + 1] = lines[row + 1] .. label
+        right[#right + 1] = { (' %s %d'):format(glyph, node.counts[state]), group }
       end
     end
     if node.unopened > 0 then
-      local label = (' %s unopened'):format(M.plural(node.unopened, 'file'))
-      spans[#spans + 1] = { row, #lines[row + 1], #lines[row + 1] + #label, 'Comment' }
-      lines[row + 1] = lines[row + 1] .. label
+      right[#right + 1] = { ('  %d unopened'):format(node.unopened), 'Comment' }
+    end
+    if #right > 0 then
+      right[#right + 1] = { ' ' }
+      spans[#spans + 1] = { row, right = right }
+    end
+    if node.file then
+      local widest = 0
+      for _, child in ipairs(node.children) do
+        local h = child.hunk
+        widest = h and math.max(widest, #(h.first == h.last and tostring(h.first) or h.first .. '-' .. h.last))
+          or widest
+      end
+      for _, child in ipairs(node.children) do
+        child.range_width = widest
+      end
     end
     rows[row + 1] = node
     if not folded then
@@ -372,7 +457,7 @@ local function render_map()
         stop.step and ('step %d of %d'):format(stop.step, #stop.batch.steps) or 'acknowledged',
         os.date('%Y-%m-%d %H:%M', event.t)
       ),
-      ' < > step  [ ] batch  t timeline  :q close '
+      ' </> step  [/] batch  t timeline  :q close '
   end
   local writing = project.tx or writers.active(project.root)
   local title = (' fog %s%d %s%d%s%s '):format(
@@ -383,7 +468,75 @@ local function render_map()
     unopened.count > 0 and (' %d unopened'):format(unopened.count) or '',
     writing and ' writing' or ''
   )
-  return lines, rows, spans, title, ' a ack  u undo  < earlier  t timeline  :q close '
+  return lines,
+    rows,
+    spans,
+    title,
+    ' <CR> go  o fold  a ack  A ack all  u undo  U undiscover  r sync  < earlier  t timeline  :q close '
+end
+
+---Every key of the view and what it does, pinned along the bottom of the window:
+---a split has no footer, and a status line belongs to the statusline plugin.
+function M.legend()
+  if not (open and open.footer and api.nvim_win_is_valid(open.win)) then
+    return
+  end
+  local width = api.nvim_win_get_width(open.win)
+  local key_group = paint.command()
+  local lines, spans = { ('─'):rep(width) }, { { 0, 0, #('─'):rep(width), 'WinSeparator' } }
+  local line = ''
+  for _, hint in ipairs(vim.split(vim.trim(open.footer), '%s%s+')) do
+    local key, what = hint:match('^(%S+)%s*(.*)$')
+    local piece = ' ' .. key .. ' ' .. what
+    if line ~= '' and vim.fn.strdisplaywidth(line .. ' ' .. piece) > width then
+      lines[#lines + 1], line = line, ''
+    end
+    local at = #line + (line ~= '' and 1 or 0)
+    line = line .. (line ~= '' and ' ' or '') .. piece
+    spans[#spans + 1] = { #lines, at + 1, at + 1 + #key, key_group }
+    spans[#spans + 1] = { #lines, at + 2 + #key, #line, 'Comment' }
+  end
+  lines[#lines + 1] = line
+  if not (open.legend and api.nvim_win_is_valid(open.legend)) then
+    local buf = api.nvim_create_buf(false, true)
+    vim.bo[buf].bufhidden = 'wipe'
+    open.legend = api.nvim_open_win(buf, false, {
+      relative = 'win',
+      win = open.win,
+      anchor = 'SW',
+      row = 0,
+      col = 0,
+      width = width,
+      height = #lines,
+      style = 'minimal',
+      focusable = false,
+      noautocmd = true,
+      zindex = 40,
+    })
+    vim.wo[open.legend].winhighlight = 'NormalFloat:Normal'
+  end
+  local buf = api.nvim_win_get_buf(open.legend)
+  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  for _, span in ipairs(spans) do
+    api.nvim_buf_set_extmark(buf, ns, span[1], span[2], { end_col = span[3], hl_group = span[4] })
+  end
+  api.nvim_win_set_config(open.legend, {
+    relative = 'win',
+    win = open.win,
+    anchor = 'SW',
+    row = api.nvim_win_get_height(open.win),
+    col = 0,
+    width = width,
+    height = #lines,
+  })
+  -- Room under the last line, so scrolling to the end shows it above the legend.
+  local last = api.nvim_buf_line_count(open.buf) - 1
+  local blank = {}
+  for i = 1, #lines do
+    blank[i] = { { '' } }
+  end
+  api.nvim_buf_set_extmark(open.buf, ns, last, 0, { virt_lines = blank })
 end
 
 function M.render()
@@ -411,16 +564,16 @@ function M.render()
   for _, span in ipairs(spans) do
     if span.line then
       api.nvim_buf_set_extmark(open.buf, ns, span[1], 0, { line_hl_group = span.line })
-    elseif span.name then
-      api.nvim_buf_set_extmark(open.buf, ns, span[1], 0, {
-        virt_text = { { ' ' .. span.name .. ' ', span.group } },
-        virt_text_pos = 'right_align',
-      })
+    elseif span.right then
+      api.nvim_buf_set_extmark(open.buf, ns, span[1], 0, { virt_text = span.right, virt_text_pos = 'right_align' })
     else
       api.nvim_buf_set_extmark(open.buf, ns, span[1], span[2], { end_col = span[3], hl_group = span[4] })
     end
   end
-  api.nvim_win_set_config(open.win, { title = title, footer = footer })
+  -- A split has no title of its own: it goes in the top line.
+  api.nvim_set_option_value('winbar', '%#Title#' .. title:gsub('%%', '%%%%'), { scope = 'local', win = open.win })
+  open.footer = footer
+  M.legend()
 end
 
 ---@return FogNode|nil
@@ -428,11 +581,20 @@ local function current()
   return open and open.rows[api.nvim_win_get_cursor(open.win)[1]]
 end
 
+---@param state FogMinimap
+local function drop_legend(state)
+  if state.legend and api.nvim_win_is_valid(state.legend) then
+    pcall(api.nvim_win_close, state.legend, true)
+  end
+end
+
 function M.close()
   if open then
+    drop_legend(open)
     local win, from = open.win, open.from
     open = nil
-    if api.nvim_win_is_valid(win) then
+    -- Not when it is the last window: Neovim would refuse, and so does `:q`.
+    if api.nvim_win_is_valid(win) and #api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(win)) > 1 then
       api.nvim_win_close(win, true)
     end
     if api.nvim_win_is_valid(from) then
@@ -453,13 +615,13 @@ function M.go(path, line)
 end
 
 ---Back to the window the map was opened from, which stays open beside it, or to any
----other window that is not a float.
+---other window that is not a float or the map.
 local function away()
-  if api.nvim_win_is_valid(open.from) then
+  if api.nvim_win_is_valid(open.from) and open.from ~= open.win then
     return api.nvim_set_current_win(open.from)
   end
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-    if api.nvim_win_get_config(win).relative == '' then
+    if win ~= open.win and api.nvim_win_get_config(win).relative == '' then
       return api.nvim_set_current_win(win)
     end
   end
@@ -582,24 +744,37 @@ end
 
 ---@param project FogProject
 ---@param mode? 'now'|'timeline'
-function M.open(project, mode)
+---@param layout? 'vertical'|'horizontal' defaults to the configured one
+function M.open(project, mode, layout)
   M.close()
   local buf, from, ui = api.nvim_create_buf(false, true), api.nvim_get_current_win(), config.options.minimap
   vim.bo[buf].bufhidden, vim.bo[buf].filetype, vim.bo[buf].modifiable = 'wipe', 'fog', false
-  local width = math.min(ui.width, vim.o.columns - 4)
+  -- A split beside everything else, like a file explorer: the keys that move
+  -- between windows reach it, which they never do for a float.
+  local vertical = (layout or ui.layout) ~= 'horizontal'
   local win = api.nvim_open_win(buf, true, {
-    relative = 'editor',
-    anchor = 'NE',
-    row = 1,
-    col = vim.o.columns - 1,
-    width = width,
-    height = math.max(1, vim.o.lines - vim.o.cmdheight - 5),
-    style = 'minimal',
-    border = ui.border,
-    title = ' fog ',
-    footer = '',
+    split = vertical and 'right' or 'below',
+    win = -1,
+    width = vertical and math.min(ui.width, math.max(20, vim.o.columns - 20)) or nil,
+    height = not vertical and math.min(ui.height, math.max(3, vim.o.lines - 10)) or nil,
   })
-  vim.wo[win].cursorline, vim.wo[win].wrap, vim.wo[win].foldenable = true, false, false
+  -- Local, so a window split off from this one does not inherit them.
+  for name, value in pairs({
+    number = false,
+    relativenumber = false,
+    signcolumn = 'no',
+    foldcolumn = '0',
+    statuscolumn = '',
+    cursorline = true,
+    wrap = false,
+    foldenable = false,
+    list = false,
+    spell = false,
+    winfixwidth = vertical,
+    winfixheight = not vertical,
+  }) do
+    api.nvim_set_option_value(name, value, { scope = 'local', win = win })
+  end
   open = { win = win, buf = buf, from = from, project = project, rows = {}, folded = {}, mode = 'now', stops = {} }
   -- It stays until it is closed on purpose; `:q` in it is one way, so forget it then.
   api.nvim_create_autocmd('WinClosed', {
@@ -607,8 +782,17 @@ function M.open(project, mode)
     once = true,
     callback = function()
       if open and open.win == win then
+        drop_legend(open)
         open = nil
       end
+    end,
+  })
+  api.nvim_create_autocmd('WinResized', {
+    callback = function()
+      if not (open and open.win == win) then
+        return true
+      end
+      M.legend()
     end,
   })
 
@@ -630,6 +814,13 @@ function M.open(project, mode)
       project:sync()
     end,
     t = toggle_timeline,
+    b = function()
+      if open.mode == 'timeline' then
+        local merged = require('fog.timeline').toggle_bursts()
+        vim.notify(merged and 'fog: bursts of finds are one step' or 'fog: every find is a step of its own')
+        M.render()
+      end
+    end,
     ['<'] = function()
       step(-1, false)
     end,
@@ -669,9 +860,10 @@ end
 ---closes; asked for the other one, it switches to it.
 ---@param project FogProject
 ---@param mode? 'now'|'timeline'
-function M.toggle(project, mode)
+---@param layout? 'vertical'|'horizontal'
+function M.toggle(project, mode, layout)
   if not (open and api.nvim_win_is_valid(open.win)) then
-    return M.open(project, mode)
+    return M.open(project, mode, layout)
   elseif (open.mode == 'timeline') == (mode == 'timeline') then
     return M.close()
   end

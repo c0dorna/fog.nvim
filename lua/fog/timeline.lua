@@ -25,6 +25,7 @@ local store = require('fog.store')
 ---@field from integer|nil when the previous one ended
 ---@field steps integer[] positions in the list of events
 ---@field ack integer|nil position of the acknowledgement that closed it
+---@field members table<integer, integer[]> per step, every event it stands for
 
 local STEPS = { visit = true, found = true, cover = true }
 -- Trails off what came right before instead of being a moment of its own.
@@ -120,23 +121,50 @@ end
 
 ---@return FogBatch[] batches oldest first, the last one still open
 function Timeline:batches()
-  local batch = { index = ((self:events()[1] or {}).b or 0) + 1, steps = {} }
+  local list, burst = self:events(), M.burst()
+  local batch = { index = ((list[1] or {}).b or 0) + 1, steps = {}, members = {} }
   local out = { batch }
-  for i, event in ipairs(self:events()) do
-    if STEPS[event.k] then
+  for i, event in ipairs(list) do
+    local last = batch.steps[#batch.steps]
+    if event.k == 'found' and last and list[last].k == 'found' and burst > 0 and event.t - list[last].t <= burst then
+      -- Part of a burst, as when a build writes many files: one step, at its end.
+      batch.steps[#batch.steps] = i
+      table.insert(batch.members[#batch.steps], i)
+    elseif STEPS[event.k] then
       table.insert(batch.steps, i)
+      batch.members[#batch.steps] = { i }
     elseif event.k == 'ack' then
       batch.ack = i
-      batch = { index = batch.index + 1, from = event.t, steps = {} }
+      batch = { index = batch.index + 1, from = event.t, steps = {}, members = {} }
       out[#out + 1] = batch
     elseif event.k == 'undo' and #out > 1 then
-      local later = table.remove(out).steps
+      local later = table.remove(out)
       batch = out[#out]
       batch.ack = nil
-      vim.list_extend(batch.steps, later)
+      for step, at in ipairs(later.steps) do
+        table.insert(batch.steps, at)
+        batch.members[#batch.steps] = later.members[step]
+      end
     end
   end
   return out
+end
+
+-- Whether bursts are shown as one step, which can be switched while it is open.
+local merged = true
+
+---Seconds between two finds that make them one step, 0 when bursts are shown apart.
+---@return number
+function M.burst()
+  local options = require('fog.config').options.timeline or {}
+  return merged and (options.burst or 0) or 0
+end
+
+---Shows bursts as one step or step by step, until switched back.
+---@return boolean merged
+function M.toggle_bursts()
+  merged = not merged
+  return merged
 end
 
 ---The moments worth stopping at: every step, and the acknowledgement after them.
@@ -172,16 +200,18 @@ end
 ---@return fun(time: number|nil): FogBatch|nil, integer|nil locate the batch, and the step if one is known
 function Timeline:locator()
   local list = self:events()
-  if self.locate and self.located == list and self.seen == #list then
+  if self.locate and self.located == list and self.seen == #list and self.burst == M.burst() then
     return self.locate
   end
   local batches, hits = self:batches(), {}
   for _, batch in ipairs(batches) do
     for step, at in ipairs(batch.steps) do
-      hits[list[at].t] = { batch, step }
+      for _, member in ipairs(batch.members[step] or { at }) do
+        hits[list[member].t] = { batch, step }
+      end
     end
   end
-  self.located, self.seen = list, #list
+  self.located, self.seen, self.burst = list, #list, M.burst()
   self.locate = function(time)
     if not time then
       return nil

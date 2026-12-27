@@ -17,7 +17,7 @@ end
 M.list = {
   {
     name = 'map',
-    usage = ':Fog [map [close]]',
+    usage = ':Fog [map [close|vertical|horizontal]]',
     brief = 'Toggle the minimap',
     detail = {
       'Every place left to explore, as a tree. Files nobody ever opened are',
@@ -33,10 +33,12 @@ M.list = {
       '  <, >        the map as it was one step earlier or later',
       '  t           the timeline, see :Fog help timeline',
       '',
-      'It stays open while you work. It closes with :q inside it, with :Fog map',
-      'again, or with :Fog map close from anywhere.',
+      'It opens as a split on the right, or along the bottom with horizontal',
+      '(the default is the minimap.layout option). It stays open while you work.',
+      'It closes with :q inside it, with :Fog map again, or with :Fog map close',
+      'from anywhere.',
     },
-    complete = { 'close' },
+    complete = { 'close', 'vertical', 'horizontal' },
     run = function(args)
       fog().minimap(args[1])
     end,
@@ -174,7 +176,7 @@ M.list = {
   },
   {
     name = 'timeline',
-    usage = ':Fog timeline',
+    usage = ':Fog timeline [vertical|horizontal]',
     brief = 'Browse how the map looked at any moment',
     detail = {
       'History comes in batches. One batch is everything between two',
@@ -186,7 +188,9 @@ M.list = {
       '  [, ]        one batch earlier or later',
       '  a           acknowledge what was seen of the batch on this line of the list',
       '  A           acknowledge all of that batch',
-      '  t           back to the list, and from there to the present',
+      '  u           take the last acknowledgement back',
+      '  b           show bursts of finds as one step, or each find apart',
+      '  t           the map as it is now, and from there back to the list',
       '',
       ':Fog timeline again closes it, :Fog map switches to the map.',
       '',
@@ -196,8 +200,9 @@ M.list = {
       'the older the batch is. The list shows the same colours, and how many lines',
       'of each batch are left.',
     },
-    run = function()
-      fog().timeline()
+    complete = { 'vertical', 'horizontal' },
+    run = function(args)
+      fog().timeline(args[1])
     end,
   },
   {

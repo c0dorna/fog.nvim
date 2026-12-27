@@ -479,9 +479,8 @@ function M.rollback()
   minimap.render()
 end
 
----Toggles the overlay.
----Opens the minimap, or closes it when it is open. It stays until then.
----@param action? 'close' only close it
+---Opens the map, or closes it when it is open. It stays until then.
+---@param action? 'close'|'vertical'|'horizontal' only close it, or open it as that split
 function M.minimap(action)
   if action == 'close' then
     return minimap.close()
@@ -489,15 +488,16 @@ function M.minimap(action)
   local p = here()
   if p then
     M.sync()
-    minimap.toggle(p)
+    minimap.toggle(p, nil, action)
   end
 end
 
----Opens the overlay on the history of the map: every batch and its steps.
-function M.timeline()
+---Opens the map on its history: every batch and its steps.
+---@param layout? 'vertical'|'horizontal'
+function M.timeline(layout)
   local p = here()
   if p then
-    minimap.toggle(p, 'timeline')
+    minimap.toggle(p, 'timeline', layout)
   end
 end
 

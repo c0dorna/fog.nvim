@@ -39,6 +39,8 @@ describe('editor', function()
       delay = 60000,
       background = '#202020',
       effects = false,
+      minimap = { icons = false },
+      timeline = { burst = 0 },
     }, options or {}))
     p = project.get(root)
     settle()
@@ -152,6 +154,21 @@ describe('editor', function()
     return text
   end
 
+  ---The lines of the map, with what is pushed to the right of each after it.
+  local function map_lines()
+    local buf, out = api.nvim_get_current_buf(), api.nvim_buf_get_lines(0, 0, -1, false)
+    local ns = api.nvim_create_namespace('fog-minimap')
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+      if mark[4].virt_text_pos == 'right_align' then
+        local text = table.concat(vim.tbl_map(function(chunk)
+          return chunk[1]
+        end, mark[4].virt_text))
+        out[mark[2] + 1] = out[mark[2] + 1] .. ' ' .. vim.trim(text)
+      end
+    end
+    return out
+  end
+
   it('draws nothing but a tint without iris', function()
     start()
     h.write(root .. '/a.txt', { 'ai', '1', '2', '3' })
@@ -255,7 +272,7 @@ describe('editor', function()
     assert.same({}, marks())
     vim.cmd('Fog')
     api.nvim_feedkeys('u', 'x', false)
-    assert.equal('▾ a.txt ▓1\n  ▓ 1  x', table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n'))
+    assert.same({ '▾ a.txt ▓ 1', '  ▓ 1  x' }, map_lines())
     vim.cmd('Fog map close')
     assert.same({ 1 }, (painted()))
   end)
@@ -417,12 +434,12 @@ describe('editor', function()
     vim.cmd('Fog')
     local map = api.nvim_get_current_win()
     assert.same({
-      '▾ deep/er ▓1',
-      '  ▾ b.txt ▓1',
+      '▾ deep/er/ ▓ 1',
+      '  ▾ b.txt ▓ 1',
       '    ▓ 2  ai',
-      '▾ a.txt ▓1',
+      '▾ a.txt ▓ 1',
       '  ▓ 2  ai',
-    }, api.nvim_buf_get_lines(0, 0, -1, false))
+    }, map_lines())
 
     api.nvim_win_set_cursor(0, { 1, 0 })
     api.nvim_feedkeys('o', 'x', false)
@@ -469,6 +486,54 @@ describe('editor', function()
     assert.truthy(api.nvim_buf_get_lines(0, 0, 1, false)[1]:find('^batch'), 'the map switches to the timeline')
     vim.cmd('Fog timeline')
     assert.equal(file, api.nvim_get_current_win(), 'the timeline again closes it')
+
+    -- A split, which the keys that move between windows reach.
+    vim.cmd('Fog')
+    map = api.nvim_get_current_win()
+    assert.equal('', api.nvim_win_get_config(map).relative)
+    assert.truthy(vim.wo[map].winbar:find('fog', 1, true))
+    vim.cmd('wincmd h')
+    assert.equal(file, api.nvim_get_current_win())
+    vim.cmd('wincmd l')
+    assert.equal(map, api.nvim_get_current_win())
+    vim.cmd('Fog map close')
+    vim.cmd('Fog map horizontal')
+    assert.equal(vim.o.columns, api.nvim_win_get_width(0), 'horizontal spans the bottom')
+    vim.cmd('Fog map close')
+  end)
+
+  it('makes a burst of finds one step, and shows them apart on b', function()
+    start({ timeline = { burst = 10 } })
+    vim.cmd.edit('a.txt')
+    for i = 1, 3 do
+      h.write(root .. '/n' .. i .. '.txt', { 'new' })
+      fog.sync(0)
+      h.wait(function()
+        return #p:fog() >= i
+      end)
+      settle()
+    end
+    vim.cmd('Fog timeline')
+    local function text()
+      return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+    end
+    assert.truthy(text():find('3 places in 3 files new, 3 finds in a row', 1, true))
+    api.nvim_feedkeys('b', 'x', false)
+    assert.falsy(text():find('in a row', 1, true))
+    assert.truthy(text():find('  3  1 place in 1 file new', 1, true))
+    api.nvim_feedkeys('b', 'x', false)
+    assert.truthy(text():find('in a row', 1, true))
+    -- Every key of the view along its bottom.
+    local legend
+    for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
+      local config = api.nvim_win_get_config(w)
+      if config.relative == 'win' and config.win == api.nvim_get_current_win() then
+        legend = table.concat(api.nvim_buf_get_lines(api.nvim_win_get_buf(w), 0, -1, false), '\n')
+      end
+    end
+    assert.truthy(legend and legend:find('b bursts', 1, true), 'no legend at the bottom')
+    assert.truthy(legend:find(':q close', 1, true))
+    vim.cmd('Fog timeline')
   end)
 
   it('walks from place to place across files', function()
@@ -1041,9 +1106,11 @@ describe('editor', function()
 
     assert.equal('Nothing left to explore.', press('t'))
     assert.equal('Nothing left to explore.', press('<lt>'))
-    assert.equal('▾ + deep/er ▓1', (press('<lt>'):gsub('\n.*', ''):gsub('▾ deep', '▾ + deep')))
+    press('<lt>')
+    assert.equal('▾ + deep/er/ ▓ 1', (map_lines()[1]:gsub('▾ deep', '▾ + deep')))
     assert.truthy(screen():find('▾ + b.txt', 1, true))
-    assert.equal('▾ + a.txt ▓1\n  ▓ 1  ', press('<lt>'))
+    press('<lt>')
+    assert.same({ '▾ + a.txt ▓ 1', '  ▓ 1  ' }, map_lines())
     assert.equal('2 files never opened by then', press('[<lt>'))
     assert.truthy(press('>>>>>>'):find('Nothing left'))
     press('q')
