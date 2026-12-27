@@ -622,14 +622,16 @@ describe('editor', function()
     vim.cmd('Fog status')
     local text = popup('Undiscovered')
     assert.truthy(text:find('2 of 2 files opened or known', 1, true))
-    assert.truthy(text:find('Looked +%d+ s ago, 2 files in '))
+    assert.truthy(text:find('Since +%d%d%d%d%-%d%d%-%d%d %d%d:%d%d, when fog first looked at this project'))
+    assert.truthy(text:find('\n +it took %d+ ms to generate and render this popup$'))
+    assert.falsy(text:find('Pause', 1, true))
     assert.truthy(text:find('Follow +2 acknowledged files by line, in '))
     view.reveal()
     popup('Discovered: seen')
     p.work.walk = { done = 50, total = 200 }
     popup('▓▓▓░░░░░░░░░  25%%  50 of 200 files listed')
     p.work.walk = nil
-    popup('Looked')
+    popup('Since')
     vim.cmd.enew()
     vim.cmd('Fog status')
     popup('0 undiscovered, 1 discovered, 0 files never opened')
@@ -675,10 +677,18 @@ describe('editor', function()
     assert.is_nil(status.window(), 'insert mode kept it')
     vim.cmd('Fog status')
     popup('Undiscovered')
-    vim.api.nvim_exec_autocmds('CmdlineEnter', { pattern = ':' })
+    api.nvim_feedkeys(':echo', 'nx', false)
     h.wait(function()
       return status.window() == nil
     end, 'a command line kept it')
+    vim.cmd('Fog status')
+    popup('Undiscovered')
+    local file = api.nvim_get_current_win()
+    api.nvim_feedkeys(':Fog status\r', 'x', false)
+    h.wait(function()
+      return status.window() ~= nil and status.window() == api.nvim_get_current_win()
+    end, 'typing :Fog status again did not move into it')
+    api.nvim_set_current_win(file)
     vim.cmd('Fog status')
     popup('Undiscovered')
     vim.cmd('split')
@@ -686,6 +696,149 @@ describe('editor', function()
     h.wait(function()
       return status.window() == nil
     end, 'another window kept it')
+  end)
+
+  it('closes with q from either window, the button and :q, and gives q back', function()
+    start({ status = { hover = true, close = false } })
+    h.write(root .. '/a.txt', { 'x', '1', '2' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    settle()
+    local status = require('fog.status')
+    local mine = false
+    vim.keymap.set('n', 'q', function()
+      mine = true
+    end, { buffer = 0 })
+    local moving = vim.o.mousemoveevent
+    api.nvim_win_set_cursor(0, { 1, 0 })
+
+    -- From the window it is about.
+    vim.cmd('Fog status')
+    popup('Undiscovered')
+    assert.is_true(vim.o.mousemoveevent, 'hover needs mouse moves')
+    api.nvim_feedkeys('q', 'x', false)
+    assert.is_nil(status.window())
+    assert.equal(moving, vim.o.mousemoveevent)
+    api.nvim_feedkeys('q', 'x', false)
+    assert.is_true(mine, 'its own q came back')
+
+    -- From inside, with q, with <CR> on the button, with :q.
+    for _, way in ipairs({ 'q', 'button', 'quit' }) do
+      vim.cmd('Fog status')
+      popup('Undiscovered')
+      vim.cmd('Fog status')
+      local win = status.window()
+      assert.equal(win, api.nvim_get_current_win(), 'running it again moves in')
+      if way == 'button' then
+        local first = api.nvim_buf_get_lines(0, 0, 1, false)[1]
+        assert.truthy(first:find('%[q%]$'), 'the button is in the top right corner')
+        api.nvim_win_set_cursor(0, { 1, #first - 2 })
+        api.nvim_feedkeys(vim.keycode('<CR>'), 'x', false)
+      elseif way == 'quit' then
+        local file = vim.fn.win_getid(vim.fn.winnr('#'))
+        api.nvim_feedkeys(':quit\r', 'x', false)
+        assert.is_true(api.nvim_win_is_valid(file), ':q inside closed the window it is about')
+      else
+        api.nvim_feedkeys('q', 'x', false)
+      end
+      h.wait(function()
+        return status.window() == nil
+      end, way .. ' did not close it')
+    end
+  end)
+
+  it('lines the next steps up, and sits in the middle of a narrow window', function()
+    start()
+    h.write(root .. '/a.txt', { 'x', '1', '2' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    settle()
+    api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd('Fog status')
+    local lines = vim.split(popup(':Fog ack batch'), '\n')
+    local ack, batch
+    for i, line in ipairs(lines) do
+      ack = line:find(':Fog ack  ', 1, true) and i or ack
+      batch = line:find(':Fog ack batch', 1, true) and i or batch
+    end
+    assert.equal(lines[ack]:find('makes it known', 1, true), lines[batch]:find('does so for all', 1, true))
+    assert.equal('', lines[batch + 1], 'a blank line after the steps')
+    local win = require('fog.status').window()
+    local config = api.nvim_win_get_config(win)
+    local room = api.nvim_win_get_width(0)
+    if room < api.nvim_win_get_width(win) + 50 then
+      assert.equal('win', config.relative)
+      local left = config.col
+      local right = room - left - api.nvim_win_get_width(win) - 2
+      assert.truthy(math.abs(left - right) <= 1, 'not in the middle: ' .. left .. ' and ' .. right)
+    end
+  end)
+
+  it('burns the status window away as it closes, with iris', function()
+    start({ status = { close = 'burn', duration = 200 } })
+    h.write(root .. '/a.txt', { 'x', '1', '2' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    settle()
+    api.nvim_win_set_cursor(0, { 1, 0 })
+    local function floats()
+      return #vim.tbl_filter(function(w)
+        return api.nvim_win_get_config(w).relative ~= ''
+      end, api.nvim_list_wins())
+    end
+    for _, closing in ipairs({ 'q', 'quit' }) do
+      vim.cmd('Fog status')
+      popup('Undiscovered')
+      if closing == 'quit' then
+        vim.cmd('Fog status')
+        vim.cmd('quit')
+      else
+        api.nvim_feedkeys('q', 'x', false)
+      end
+      h.wait(function()
+        return require('fog.status').window() == nil and floats() == 1
+      end, 'nothing played after ' .. closing)
+      h.wait(function()
+        return floats() == 0
+      end, 'the copy stayed after ' .. closing)
+    end
+  end)
+
+  it('moves into the status window with the keys that move between windows, that way only', function()
+    start()
+    h.write(root .. '/a.txt', { 'x', '1', '2', '3' })
+    vim.cmd.edit('a.txt')
+    h.wait(function()
+      return #painted() == 1
+    end)
+    settle()
+    vim.keymap.set('n', '\\j', '<C-w>j')
+    local lines = vim.o.lines
+    vim.o.lines = 80
+    local status, file = require('fog.status'), api.nvim_get_current_win()
+    api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd('Fog status')
+    popup('Undiscovered')
+    local win = status.window()
+    assert.truthy(api.nvim_win_get_position(win)[1] > 0, 'it should open below the first line')
+    api.nvim_feedkeys(vim.keycode('<C-w>k'), 'x', false)
+    assert.equal(file, api.nvim_get_current_win(), 'it is not up there')
+    api.nvim_feedkeys(vim.keycode('\\j'), 'x', false)
+    assert.equal(win, api.nvim_get_current_win(), 'a mapping of <C-w>j did not reach it')
+    api.nvim_feedkeys(vim.keycode('<C-w>k'), 'x', false)
+    assert.equal(file, api.nvim_get_current_win(), 'back up to the file')
+    api.nvim_feedkeys(vim.keycode('<C-w>j'), 'x', false)
+    assert.equal(win, api.nvim_get_current_win())
+    api.nvim_feedkeys('q', 'x', false)
+    assert.equal('<C-W>j', vim.fn.maparg('\\j', 'n'), 'the mapping is not as it was')
+    vim.keymap.del('n', '\\j')
+    vim.o.lines = lines
   end)
 
   ---Two batches: a discovered line of the first, an undiscovered one of the second.
@@ -774,9 +927,10 @@ describe('editor', function()
     settle()
     vim.cmd('1,4Fog status')
     local lines = vim.split(popup('4 lines'), '\n')
-    assert.equal('4 lines: ▓ 2 undiscovered, 2 known', lines[1])
-    assert.truthy(lines[2]:find('^▓ 1  Jane  %x+ change, '))
-    assert.truthy(lines[3]:find('^▓ 2  not committed yet'))
+    assert.truthy(lines[1]:find('^4 lines: ▓ 2 undiscovered, 2 known +%[q%]$'))
+    assert.equal('', lines[2])
+    assert.truthy(lines[3]:find('^▓ 1  Jane  %x+ change, '))
+    assert.truthy(lines[4]:find('^▓ 2  not committed yet'))
     popup(':1,4Fog ack')
 
     api.nvim_win_set_cursor(0, { 2, 0 })

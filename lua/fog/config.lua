@@ -50,6 +50,20 @@ M.defaults = {
 
   minimap = { width = 48, border = 'rounded' },
 
+  status = {
+    border = 'rounded',
+    -- Only with iris.nvim: what plays as the status window closes. false for
+    -- nothing, 'burn' to burn it away, an iris wiring run over its cells for
+    -- `duration` with its age from 0 to 1 as `time`, or a function given the
+    -- window and a callback to close it with once it is done.
+    ---@type false|'burn'|IrisNode|fun(win: integer, done: fun())
+    close = false,
+    duration = 500,
+    -- Lights up the [q] in its corner under the mouse. Turns on
+    -- 'mousemoveevent' while the window is open, and back afterwards.
+    hover = true,
+  },
+
   -- Larger files count as a single place instead of line by line.
   max_file_size = 1024 * 1024,
 

@@ -107,14 +107,8 @@ function M.progress(project)
   end
   if work.walk then
     out[#out + 1] = field(project.state.surveyed and 'Look' or 'Visit', bar(work.walk, 'files listed'))
-  elseif project.scanned then
-    out[#out + 1] = field('Looked', {
-      ('%d s ago, %s in %s'):format(
-        (vim.uv.now() - project.scanned) / 1000,
-        M.plural(project.files, 'file'),
-        duration(project.scan_cost)
-      ),
-    })
+  elseif project.state.born then
+    out[#out + 1] = field('Since', { M.date(project.state.born) .. ', when fog first looked at this project' })
   end
   if work.read then
     out[#out + 1] = field('Read', bar(work.read, 'changed files'))
@@ -137,8 +131,17 @@ function M.progress(project)
   if work.blame then
     out[#out + 1] = field('Authors', bar(work.blame, 'files'))
   end
-  out[#out + 1] = field('Pause', { ('%s at most that Neovim had to wait for this'):format(duration(git.longest)) })
+  if #out > 0 then
+    table.insert(out, 1, {})
+  end
   return out
+end
+
+---How long the window took to put together and draw, in its bottom right corner.
+---@param ms number
+---@return table line
+function M.cost(ms)
+  return { { ('it took %s to generate and render this popup'):format(duration(ms)), 'FogStatusNote', right = true } }
 end
 
 ---Why a file has nothing to tell, if there is such a reason.
@@ -424,6 +427,10 @@ function M.describe(buf, first, last)
     end
   end
 
+  if not reason then
+    table.insert(out, 2, {})
+  end
+
   local total = #hunks
   for _, file in ipairs(project:fog()) do
     total = total + (file.path == rel and 0 or #file.hunks)
@@ -439,29 +446,46 @@ function M.describe(buf, first, last)
     ),
   })
 
+  -- What can be done next: a line of its own, then commands with what each does,
+  -- the explanations lined up after the longest command.
+  local steps, batch_list = {}, {}
   if counts[align.UNSEEN] > 0 then
     local kept = false
     for row = first, last do
       kept = kept or marks[row] ~= nil and view.kept(attached, marks[row])
     end
     local wait = ('%g s on screen discovers it'):format(config.options.delay / 1000)
-    out[#out + 1] = field('Next', { kept and 'stays like this until you open the file again' or wait })
+    steps[#steps + 1] = { nil, kept and 'stays like this until you open the file again' or wait }
   end
   if #hunks > 0 and counts[align.UNSEEN] + counts[align.SEEN] > 0 then
-    local command = first == last and ':Fog ack' or (':%d,%dFog ack'):format(first, last)
-    out[#out + 1] = field(counts[align.UNSEEN] > 0 and '' or 'Next', { command, 'Function' }, { ' makes it known' })
+    steps[#steps + 1] = { first == last and ':Fog ack' or (':%d,%dFog ack'):format(first, last), 'makes it known' }
   end
   local batch = next(batches)
   if batch and next(batches, batch) == nil then
     local lit = vim.tbl_keys(chosen)
     table.sort(lit)
     if counts[align.UNSEEN] + counts[align.SEEN] > 0 then
-      out[#out + 1] = field('', { ':Fog ack batch', 'Function' }, { ' does so for all of batch ' .. batch })
+      steps[#steps + 1] = { ':Fog ack batch', 'does so for all of batch ' .. batch }
     end
     -- Where these rows are on disk, which is what the list goes by.
     local top, bottom = origin[lit[1]] or lit[1], origin[lit[#lit]] or lit[#lit]
-    vim.list_extend(out, batch_lines(project, batch, rel, top, bottom))
+    batch_list = batch_lines(project, batch, rel, top, bottom)
   end
+  if #steps > 0 then
+    local widest = 0
+    for _, step in ipairs(steps) do
+      widest = math.max(widest, step[1] and #step[1] or 0)
+    end
+    out[#out + 1] = {}
+    for i, step in ipairs(steps) do
+      local label = i == 1 and 'Next' or ''
+      out[#out + 1] = step[1]
+          and field(label, { step[1], paint.command() }, { (' '):rep(widest - #step[1] + 2) .. step[2] })
+        or field(label, { step[2] })
+    end
+    out[#out + 1] = {}
+  end
+  vim.list_extend(out, batch_list)
   if project.tx then
     out[#out + 1] = field('Note', { ':Fog begin is open, so what you save here is new content' })
   elseif writers.active(project.root) then
@@ -505,6 +529,10 @@ end
 ---@field ask fun(): table[], table<integer, integer>|nil awaits both
 ---@field asking boolean
 ---@field again boolean
+---@field cost? number milliseconds the last answer took to put together and draw
+---@field hover? boolean the mouse is over the button
+---@field saved? table<string, table> what the keys it borrows were in the buffer before, as `maparg` gives them
+---@field mousemove? boolean 'mousemoveevent' before it was opened
 
 ---@type FogStatus|nil
 local open
@@ -512,16 +540,111 @@ local clock = assert(vim.uv.new_timer())
 local settle = assert(vim.uv.new_timer())
 local GROUP = api.nvim_create_augroup('fog-status', { clear = true })
 
-function M.close()
+local button = api.nvim_create_namespace('fog-status-button')
+local glow = assert(vim.uv.new_timer())
+local keys = api.nvim_create_namespace('fog-status-keys')
+
+---Gives the source buffer back the keys it had before, or none.
+---@param shown FogStatus
+local function release_keys(shown)
+  if not shown.saved or not api.nvim_buf_is_valid(shown.buf) then
+    return
+  end
+  for lhs, before in pairs(shown.saved) do
+    pcall(vim.keymap.del, 'n', lhs, { buffer = shown.buf })
+    if before.lhs then
+      pcall(vim.fn.mapset, 'n', false, before)
+    end
+  end
+end
+
+---Maps a key in the buffer the window is about, for as long as it is open,
+---remembering what that buffer had for it.
+---@param shown FogStatus
+---@param lhs string
+---@param fn function
+---@param desc string
+local function borrow(shown, lhs, fn, desc)
+  if not api.nvim_buf_is_valid(shown.buf) then
+    return
+  end
+  shown.saved = shown.saved or {}
+  if shown.saved[lhs] == nil then
+    local before = vim.fn.maparg(lhs, 'n', false, true)
+    shown.saved[lhs] = before.buffer == 1 and before or {}
+  end
+  vim.keymap.set('n', lhs, fn, { buffer = shown.buf, nowait = true, desc = desc })
+end
+
+local OPPOSITE = { h = 'l', l = 'h', j = 'k', k = 'j' }
+
+---Whether the float lies in a direction from the cursor of the window it is about.
+---@param shown FogStatus
+---@param direction 'h'|'j'|'k'|'l'
+---@return boolean
+local function lies(shown, direction)
+  if not (api.nvim_win_is_valid(shown.win) and api.nvim_win_is_valid(shown.from)) then
+    return false
+  end
+  local at = api.nvim_win_get_position(shown.win)
+  local top, left = at[1] + 1, at[2] + 1
+  local bottom, right = top + api.nvim_win_get_height(shown.win) + 1, left + api.nvim_win_get_width(shown.win) + 1
+  local cursor = api.nvim_win_get_cursor(shown.from)
+  local screen = vim.fn.screenpos(shown.from, cursor[1], cursor[2] + 1)
+  if screen.row == 0 then
+    return false
+  end
+  return ({
+    j = top > screen.row,
+    k = bottom < screen.row,
+    l = left > screen.col,
+    h = right < screen.col,
+  })[direction]
+end
+
+---The keys that move between windows in a direction: Neovim's own, and every
+---mapping of this user's that does nothing but that.
+---@param direction 'h'|'j'|'k'|'l'
+---@return string[]
+local function movers(direction)
+  local out = { '<C-w>' .. direction, ('<C-w><C-%s>'):format(direction) }
+  local wanted = {
+    ['<c-w>' .. direction] = true,
+    ['<cmd>wincmd ' .. direction .. '<cr>'] = true,
+    [':wincmd ' .. direction .. '<cr>'] = true,
+  }
+  for _, map in ipairs(api.nvim_get_keymap('n')) do
+    if map.rhs and wanted[map.rhs:lower()] then
+      out[#out + 1] = map.lhs
+    end
+  end
+  return out
+end
+
+---@param snapshot? FogSnapshot the window as it was, when it is gone already
+function M.close(snapshot)
   clock:stop()
   settle:stop()
+  glow:stop()
+  vim.on_key(nil, keys)
   api.nvim_clear_autocmds({ group = GROUP })
   if open then
     local shown = open
     open = nil
     view.select(shown.buf, nil)
+    release_keys(shown)
+    if shown.mousemove ~= nil then
+      vim.o.mousemoveevent = shown.mousemove
+    end
+    local options, burn = config.options.status or {}, require('fog.burn')
+    if burn.available(options.close) then
+      snapshot = snapshot or burn.snapshot(shown.win)
+    end
     if api.nvim_win_is_valid(shown.win) then
       pcall(api.nvim_win_close, shown.win, true)
+    end
+    if snapshot and burn.available(options.close) then
+      burn.play(snapshot, options.close, options.duration or 500)
     end
   end
 end
@@ -538,11 +661,38 @@ local function in_front()
   return open ~= nil and api.nvim_get_current_win() == open.from and api.nvim_get_current_buf() == open.buf
 end
 
+---What the window shows: the facts, the background work, how long it took.
+---@param shown FogStatus
+---@return table[]
+local function contents(shown)
+  local lines = vim.list_extend(vim.list_slice(shown.facts), M.progress(shown.project))
+  lines[#lines + 1] = {}
+  lines[#lines + 1] = M.cost(shown.cost or 0)
+  return lines
+end
+
+---Colours the button in the corner, lit while the mouse is over it.
+local function paint_button()
+  local buf = open and api.nvim_win_is_valid(open.win) and api.nvim_win_get_buf(open.win)
+  local col = buf and vim.b[buf].fog_button
+  if not col then
+    return
+  end
+  paint.command()
+  api.nvim_buf_clear_namespace(buf, button, 0, -1)
+  pcall(api.nvim_buf_set_extmark, buf, button, 0, col, {
+    end_col = col + #popup.BUTTON,
+    hl_group = open.hover and 'FogCloseHover' or 'FogClose',
+    priority = 200,
+  })
+end
+
 local function render()
   if not open or not api.nvim_win_is_valid(open.win) then
     return M.close()
   end
-  popup.update(open.win, vim.list_extend(vim.list_slice(open.facts), M.progress(open.project)))
+  popup.update(open.win, contents(open))
+  paint_button()
   if in_front() then
     popup.place(open.win, open.title)
   end
@@ -559,6 +709,7 @@ function M.refresh(project)
     return
   end
   shown.asking, shown.again = true, false
+  local started = vim.uv.hrtime()
   git.spawn(function()
     shown.facts, shown.rows = shown.ask()
   end, function(ok, err)
@@ -568,6 +719,7 @@ function M.refresh(project)
     elseif open == shown then
       view.select(shown.buf, shown.rows)
       render()
+      shown.cost = (vim.uv.hrtime() - started) / 1e6
       if shown.again then
         M.refresh(project)
       end
@@ -641,7 +793,33 @@ local function watch()
     end,
   })
   api.nvim_create_autocmd('InsertEnter', { group = GROUP, callback = close })
-  api.nvim_create_autocmd('CmdlineEnter', { group = GROUP, pattern = ':', callback = close })
+  -- A command line hides it at once, and closes it once it turns out not to be
+  -- `:Fog status` again, which moves into it instead.
+  api.nvim_create_autocmd('CmdlineEnter', {
+    group = GROUP,
+    pattern = ':',
+    callback = function()
+      -- From inside it, the command is about it, `:q` included: leave it be.
+      if open and api.nvim_win_is_valid(open.win) and api.nvim_get_current_win() ~= open.win then
+        pcall(api.nvim_win_set_config, open.win, { hide = true })
+      end
+    end,
+  })
+  api.nvim_create_autocmd('CmdlineLeave', {
+    group = GROUP,
+    pattern = ':',
+    callback = function()
+      if open and api.nvim_get_current_win() == open.win then
+        return
+      end
+      local line = not vim.v.event.abort and vim.fn.getcmdline() or ''
+      if line:match("^[%s%d,.$'<>%%]*Fog!?%s+status") and open and api.nvim_win_is_valid(open.win) then
+        pcall(api.nvim_win_set_config, open.win, { hide = false })
+      else
+        close()
+      end
+    end,
+  })
   api.nvim_create_autocmd({ 'WinEnter', 'BufEnter' }, {
     group = GROUP,
     callback = function()
@@ -655,10 +833,107 @@ local function watch()
     group = GROUP,
     callback = function(args)
       if open and (tonumber(args.match) == open.win or tonumber(args.match) == open.from) then
-        vim.schedule(M.close)
+        -- Still there for this moment only: what a close effect plays over.
+        local snapshot = require('fog.burn').snapshot(open.win)
+        vim.schedule(function()
+          M.close(snapshot)
+        end)
       end
     end,
   })
+
+  -- `q` closes it from the window it is about, as from inside it, and the keys
+  -- that move between windows reach it when it lies that way. Whatever those
+  -- keys were in that buffer comes back when it closes; elsewhere they are untouched.
+  local shown = open
+  local inside = api.nvim_win_get_buf(shown.win)
+  borrow(shown, 'q', function()
+    M.close()
+  end, 'Close the fog status window')
+  for direction in pairs(OPPOSITE) do
+    for _, lhs in ipairs(movers(direction)) do
+      borrow(shown, lhs, function()
+        if open == shown and lies(shown, direction) then
+          return api.nvim_set_current_win(shown.win)
+        end
+        vim.cmd(vim.v.count1 .. 'wincmd ' .. direction)
+      end, 'Move to the window that way, the fog status window included')
+      vim.keymap.set('n', lhs, function()
+        if open == shown and api.nvim_win_is_valid(shown.from) and lies(shown, OPPOSITE[direction]) then
+          return api.nvim_set_current_win(shown.from)
+        end
+        vim.cmd(vim.v.count1 .. 'wincmd ' .. direction)
+      end, { buffer = inside, nowait = true })
+    end
+  end
+  vim.keymap.set('n', 'q', function()
+    M.close()
+  end, { buffer = inside, nowait = true })
+  vim.keymap.set('n', '<CR>', function()
+    local cursor, col = api.nvim_win_get_cursor(0), vim.b[inside].fog_button
+    if col and cursor[1] == 1 and cursor[2] >= col then
+      M.close()
+    end
+  end, { buffer = inside, nowait = true })
+
+  ---Whether the mouse is over the button.
+  local function on_button()
+    local mouse = vim.fn.getmousepos()
+    local col = open and mouse.winid == open.win and mouse.line == 1 and vim.b[inside].fog_button
+    if not col then
+      return false
+    end
+    local first = api.nvim_buf_get_lines(inside, 0, 1, false)[1] or ''
+    local shown_col = vim.fn.strdisplaywidth(first:sub(1, col))
+    return (mouse.column > col and mouse.column <= col + #popup.BUTTON)
+      or (mouse.column > shown_col and mouse.column <= shown_col + #popup.BUTTON)
+  end
+
+  local options = config.options.status or {}
+  if options.hover then
+    shown.mousemove = vim.o.mousemoveevent
+    vim.o.mousemoveevent = true
+  end
+  local click, move = vim.keycode('<LeftRelease>'), vim.keycode('<MouseMove>')
+  vim.on_key(function(key)
+    if key == click then
+      vim.schedule(function()
+        if on_button() then
+          M.close()
+        end
+      end)
+    elseif key == move and options.hover then
+      vim.schedule(function()
+        local over = on_button()
+        if open and over ~= (open.hover or false) then
+          open.hover = over
+          M.hover(over)
+          paint_button()
+        end
+      end)
+    end
+  end, keys)
+end
+
+---Lights the button up while the mouse is over it: with iris, a glow that
+---breathes between two warm colours, else a still highlight.
+---@param over boolean
+function M.hover(over)
+  glow:stop()
+  paint.command()
+  local ok, color = pcall(require, 'iris.color')
+  if not over or not ok then
+    return
+  end
+  local from, to, start = color.hex_to_rgb('#ff8a3d'), color.hex_to_rgb('#ffe9a8'), vim.uv.now()
+  glow:start(
+    0,
+    33,
+    vim.schedule_wrap(function()
+      local breath = 0.5 + 0.5 * math.sin((vim.uv.now() - start) / 1000 * 2 * math.pi * 1.4)
+      api.nvim_set_hl(0, 'FogCloseHover', { fg = color.rgb_to_hex(color.mix(from, to, breath)), bold = true })
+    end)
+  )
 end
 
 ---@param project FogProject
@@ -672,6 +947,7 @@ local function show(project, title, target, ask)
   if open and api.nvim_win_is_valid(open.win) and open.buf == buf and open.from == from and open.key == key then
     return api.nvim_set_current_win(open.win)
   end
+  local started = vim.uv.hrtime()
   git.spawn(function()
     local facts, rows = ask()
     -- The answer took a moment; it is of no use over another file.
@@ -679,7 +955,8 @@ local function show(project, title, target, ask)
       return
     end
     M.close()
-    local win = popup.show(title, vim.list_extend(vim.list_slice(facts), M.progress(project)))
+    local shown = { project = project, facts = facts }
+    local win = popup.show(title, contents(shown))
     open = {
       project = project,
       title = title,
@@ -695,6 +972,8 @@ local function show(project, title, target, ask)
       again = false,
     }
     view.select(buf, rows)
+    paint_button()
+    open.cost = (vim.uv.hrtime() - started) / 1e6
     watch()
     clock:start(INTERVAL, INTERVAL, vim.schedule_wrap(render))
   end)

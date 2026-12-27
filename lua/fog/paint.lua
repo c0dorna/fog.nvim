@@ -326,6 +326,56 @@ function M.sign(key, state, age)
   return config.options.signs.discovered, groups.seen
 end
 
+---Relative luminance, as contrast is measured.
+---@param rgb FogRgb
+---@return number
+local function luminance(rgb)
+  local function channel(value)
+    value = value / 255
+    return value <= 0.03928 and value / 12.92 or ((value + 0.055) / 1.055) ^ 2.4
+  end
+  return 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+end
+
+---A colour moved toward white or black until it reads against the background.
+---@param hex string
+---@return string hex
+function M.readable(hex)
+  local back = color.parse(M.background())
+  local dark = luminance(back) < 0.5
+  local rgb, toward = color.parse(hex), color.parse(dark and '#ffffff' or '#000000')
+  local function contrast(fg)
+    local a, b = luminance(fg) + 0.05, luminance(back) + 0.05
+    return math.max(a, b) / math.min(a, b)
+  end
+  for step = 0, 10 do
+    local candidate = color.mix(rgb, toward, step / 10)
+    if contrast(candidate) >= 7 then
+      return color.format(candidate)
+    end
+  end
+  return color.format(toward)
+end
+
+---The colour commands are written in: the colorscheme's own for functions, made
+---readable when it is too dark for the background, as a deep blue on black is.
+---@return string group
+function M.command()
+  if not defined.command then
+    local fn = vim.api.nvim_get_hl(0, { name = 'Function', link = false }).fg
+    vim.api.nvim_set_hl(0, 'FogCommand', { fg = M.readable(fn and ('#%06x'):format(fn) or '#7aa2f7') })
+    -- The corner note of the status window, and the button that closes it.
+    vim.api.nvim_set_hl(0, 'FogStatusNote', { link = 'Comment', default = true })
+    local note = vim.api.nvim_get_hl(0, { name = 'FogStatusNote', link = false })
+    note.italic = true
+    vim.api.nvim_set_hl(0, 'FogStatusNote', note)
+    vim.api.nvim_set_hl(0, 'FogClose', { fg = M.readable('#c05050') })
+    vim.api.nvim_set_hl(0, 'FogCloseHover', { fg = M.readable('#ff9a50'), bold = true })
+    defined.command = { line = 'FogCommand', sign = 'FogCommand', seen = 'FogCommand' }
+  end
+  return 'FogCommand'
+end
+
 ---Forgets every group, so the next use derives it from the current colours.
 function M.reset()
   defined, effects, cells, inks, ground = {}, {}, {}, {}, nil
