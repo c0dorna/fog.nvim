@@ -125,6 +125,21 @@ describe('project', function()
     assert.equal(3, #p:fog())
   end)
 
+  it('leaves caches out, as cargo tags its build output', function()
+    h.write(root .. '/cache/CACHEDIR.TAG', { 'Signature: 8a477f597d28d172789f06886806bc55' })
+    h.write(root .. '/cache/built.txt', { 'b' })
+    h.write(root .. '/kept.txt', { 'k' })
+    p = reopen()
+    h.sync(p)
+    local fogged = {}
+    for _, place in ipairs(p:fog()) do
+      fogged[place.path] = true
+    end
+    assert.is_true(fogged['kept.txt'])
+    assert.is_nil(fogged['cache/built.txt'])
+    assert.is_nil(fogged['cache/CACHEDIR.TAG'])
+  end)
+
   it('leaves the repository alone', function()
     local before = h.git(root, { 'count-objects', '-v' }) .. h.git(root, { 'ls-files', '-s' })
     h.write(root .. '/new.txt', { 'n' })

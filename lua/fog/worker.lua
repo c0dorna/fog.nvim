@@ -88,7 +88,9 @@ function M.list(root, dirs, flat)
         end
         if kind == 'file' then
           names[#names + 1] = name
-        elseif kind == 'directory' and not flat and not uv.fs_lstat(at .. name .. '/.git') then
+        -- A nested repository is a project of its own; a cache (cargo's target, and anything else
+        -- tagged with CACHEDIR.TAG) changes by the thousand on every build and nobody explores it.
+        elseif kind == 'directory' and not flat and not uv.fs_lstat(at .. name .. '/.git') and not uv.fs_lstat(at .. name .. '/CACHEDIR.TAG') then
           below[#below + 1] = dir .. name .. '/'
         end
       end
