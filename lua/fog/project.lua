@@ -923,12 +923,36 @@ function Project:compare(listing)
       end
     end
   end
+  -- A directory the walk now leaves out as a cache was walked before: it is forgotten, not looked
+  -- at file by file on every sync.
+  local cached = {}
+  local function in_cache(dir)
+    local at = dir
+    while at ~= '' do
+      if cached[at] == nil then
+        cached[at] = uv.fs_lstat(self.root .. '/' .. at .. 'CACHEDIR.TAG') ~= nil
+      end
+      if cached[at] then
+        return true
+      end
+      at = at:match('^(.*/)[^/]+/$') or ''
+    end
+    return false
+  end
+  local forget = {}
   for dir, entries in self.index:each() do
     if not listing[dir] then
-      for name, stamp in pairs(parse(entries)) do
-        add({ path = dir .. name, old = stamp })
+      if in_cache(dir) then
+        forget[#forget + 1] = dir
+      else
+        for name, stamp in pairs(parse(entries)) do
+          add({ path = dir .. name, old = stamp })
+        end
       end
     end
+  end
+  for _, dir in ipairs(forget) do
+    self.index:set(dir, nil)
   end
   table.sort(out, function(a, b)
     return a.path < b.path
