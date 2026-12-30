@@ -427,6 +427,37 @@ function Project:list(rel, stamp)
   self.counted = nil
 end
 
+---Several changes to the listing at once: each directory is parsed, sorted and written once,
+---however many of its files changed. One file at a time made a build's thousands of changes
+---cost the square of that.
+---@param stamps table<string, string|false> by path, false for a file that is gone
+function Project:list_many(stamps)
+  local by_dir = {}
+  for rel, stamp in pairs(stamps) do
+    local dir, name = split(rel)
+    by_dir[dir] = by_dir[dir] or {}
+    by_dir[dir][name] = stamp
+  end
+  for dir, names in pairs(by_dir) do
+    local entries, changed = parse(self.index:get(dir)), false
+    for name, stamp in pairs(names) do
+      local want = stamp or nil
+      if entries[name] ~= want then
+        entries[name], changed = want, true
+      end
+    end
+    if changed then
+      local out = {}
+      for other, value in vim.spairs(entries) do
+        out[#out + 1], out[#out + 2] = other, value
+      end
+      out[#out + 1] = ''
+      self.index:set(dir, #out > 1 and table.concat(out, '\0') or nil)
+      self.counted = nil
+    end
+  end
+end
+
 ---Files nobody ever opened.
 ---@return { count: integer, dirs: table<string, integer> } unopened `dirs` leaves out subdirectories
 function Project:unopened()
@@ -747,6 +778,7 @@ function Project:take(changes, now)
   end
 
   -- Too many to read: it is enough to know where they are.
+  local listed = {}
   for _, change in ipairs(bulk) do
     trace(change)
     if change.from and self.records:get(change.from) then
@@ -760,11 +792,12 @@ function Project:take(changes, now)
         self:set_rule(prefix, rule)
       end
     end
-    self:list(change.path, change.stamp)
+    listed[change.path] = change.stamp or false
   end
   for _, change in ipairs(gone) do
-    self:list(change.path, nil)
+    listed[change.path] = false
   end
+  self:list_many(listed)
   -- Nothing may be left half done while the reading is awaited.
   self:commit()
   self.index:flush()
@@ -773,6 +806,7 @@ function Project:take(changes, now)
   pool.read(self.root, read, config.options.max_file_size, function(chunk, asked)
     self:reload()
     self.work.read.done = self.work.read.done + #asked
+    local read_listed = {}
     for _, rel in ipairs(asked) do
       local change, found = by_path[rel], chunk[rel]
       if found then
@@ -789,8 +823,9 @@ function Project:take(changes, now)
           self:set_rule(rel, { s = align.UNSEEN, n = now })
         end
       end
-      self:list(rel, change.stamp)
+      read_listed[rel] = change.stamp or false
     end
+    self:list_many(read_listed)
     self:commit()
     self.index:flush()
   end)
